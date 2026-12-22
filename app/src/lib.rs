@@ -21,7 +21,16 @@ impl eframe::App for DiscordApp {
             Screen::Main => match self.view {
                 MainView::Servers => ui::sidebar::show(self, ctx),
                 MainView::Chat => ui::chat::show(self, ctx),
+                MainView::Call => ui::call::show(self, ctx),
             },
+        }
+
+        if let Some((msg, at)) = &self.toast {
+            if at.elapsed() < std::time::Duration::from_secs(5) {
+                ui::theme::toast(ctx, msg);
+            } else {
+                self.toast = None;
+            }
         }
 
         // Gateway events and background task results can arrive at any time,

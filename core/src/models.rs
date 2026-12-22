@@ -86,6 +86,62 @@ pub struct Message {
     pub mentions: Vec<User>,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+    #[serde(default)]
+    pub edited_timestamp: Option<String>,
+    /// The message this one replies to, when Discord includes it.
+    #[serde(default)]
+    pub referenced_message: Option<Box<Message>>,
+    #[serde(default)]
+    pub reactions: Vec<Reaction>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Default)]
+pub struct Emoji {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+impl Emoji {
+    /// What to show on a reaction pill.
+    pub fn label(&self) -> String {
+        match (&self.id, &self.name) {
+            (Some(_), Some(n)) => format!(":{n}:"),
+            (None, Some(n)) => n.clone(),
+            _ => "?".into(),
+        }
+    }
+
+    /// The path segment the reactions endpoints expect (percent-encoded
+    /// unicode, or `name:id` for custom emoji).
+    pub fn api_path(&self) -> String {
+        let raw = match (&self.id, &self.name) {
+            (Some(id), Some(n)) => format!("{n}:{id}"),
+            (_, Some(n)) => n.clone(),
+            _ => String::new(),
+        };
+        raw.bytes()
+            .map(|b| {
+                if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.' {
+                    (b as char).to_string()
+                } else if b == b':' {
+                    ":".to_string()
+                } else {
+                    format!("%{b:02X}")
+                }
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Reaction {
+    pub emoji: Emoji,
+    #[serde(default)]
+    pub count: u32,
+    #[serde(default)]
+    pub me: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]

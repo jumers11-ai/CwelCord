@@ -35,6 +35,8 @@ pub fn image_uri(url: &str) -> String {
 pub enum MainView {
     /// Servers + channel list.
     Servers,
+    /// Voice/video call preview screen.
+    Call,
     /// A single channel's messages.
     Chat,
 }
@@ -75,6 +77,15 @@ pub enum AppEvent {
     SendFailed(String),
 }
 
+/// Local state of the call screen. There is no real voice transport yet, so
+/// this only drives the preview UI.
+pub struct CallState {
+    pub muted: bool,
+    pub deafened: bool,
+    pub camera: bool,
+    pub started: std::time::Instant,
+}
+
 pub struct DiscordApp {
     pub screen: Screen,
     pub view: MainView,
@@ -93,6 +104,18 @@ pub struct DiscordApp {
     pub selected_channel: Option<String>,
     pub messages_by_channel: HashMap<String, Vec<Message>>,
     pub compose_input: String,
+    /// Gateway heartbeat round-trip in ms, `None` while not connected.
+    pub ping_ms: Option<u64>,
+    pub gateway_online: bool,
+    /// Per channel: (unread messages, of which mention me). Counted from
+    /// events received during this session only.
+    pub unread: HashMap<String, (u32, u32)>,
+    pub reply_to: Option<Message>,
+    /// (channel id, message id) of the message being edited.
+    pub editing: Option<(String, String)>,
+    pub status: String,
+    pub call: Option<CallState>,
+    pub toast: Option<(String, std::time::Instant)>,
 
     // Plumbing.
     pub(crate) rt: Arc<Runtime>,
@@ -127,6 +150,14 @@ impl DiscordApp {
             selected_channel: None,
             messages_by_channel: HashMap::new(),
             compose_input: String::new(),
+            ping_ms: None,
+            gateway_online: false,
+            unread: HashMap::new(),
+            reply_to: None,
+            editing: None,
+            status: "online".into(),
+            call: None,
+            toast: None,
             rt,
             rest: Arc::new(Mutex::new(RestClient::new())),
             event_tx,
@@ -181,6 +212,12 @@ impl DiscordApp {
         self.messages_by_channel.clear();
         self.images.clear();
         self.compose_input.clear();
+        self.unread.clear();
+        self.reply_to = None;
+        self.editing = None;
+        self.call = None;
+        self.ping_ms = None;
+        self.gateway_online = false;
         self.password_input.clear();
         self.mfa_input.clear();
         self.login_error = None;
@@ -277,10 +314,91 @@ impl DiscordApp {
                 self.messages_by_channel.insert(channel_id, messages);
             }
             AppEvent::Gateway(GatewayEvent::MessageCreate(m)) => {
+                let my_id = self.me.as_ref().map(|u| u.id.clone());
+                let viewing = self.view == MainView::Chat
+                    && self.selected_channel.as_deref() == Some(m.channel_id.as_str());
+                if !viewing && my_id.as_deref() != Some(m.author.id.as_str()) {
+                    let entry = self.unread.entry(m.channel_id.clone()).or_default();
+                    entry.0 += 1;
+                    if my_id.is_some_and(|id| m.mentions.iter().any(|u| u.id == id)) {
+                        entry.1 += 1;
+                    }
+                }
                 self.messages_by_channel
                     .entry(m.channel_id.clone())
                     .or_default()
                     .push(m);
+            }
+            AppEvent::Gateway(GatewayEvent::MessageUpdate {
+                id,
+                channel_id,
+                content,
+                edited_timestamp,
+            }) => {
+                if let Some(msg) = self.find_message(&channel_id, &id) {
+                    if let Some(c) = content {
+                        msg.content = c;
+                    }
+                    if edited_timestamp.is_some() {
+                        msg.edited_timestamp = edited_timestamp;
+                    }
+                }
+            }
+            AppEvent::Gateway(GatewayEvent::MessageDelete { id, channel_id }) => {
+                if let Some(list) = self.messages_by_channel.get_mut(&channel_id) {
+                    list.retain(|m| m.id != id);
+                }
+                if self.editing.as_ref().is_some_and(|(_, m)| *m == id) {
+                    self.editing = None;
+                    self.compose_input.clear();
+                }
+                if self.reply_to.as_ref().is_some_and(|m| m.id == id) {
+                    self.reply_to = None;
+                }
+            }
+            AppEvent::Gateway(GatewayEvent::Reaction {
+                channel_id,
+                message_id,
+                user_id,
+                emoji,
+                added,
+            }) => {
+                let mine = self.me.as_ref().is_some_and(|u| u.id == user_id);
+                if let Some(msg) = self.find_message(&channel_id, &message_id) {
+                    match msg.reactions.iter().position(|r| r.emoji == emoji) {
+                        Some(i) => {
+                            let r = &mut msg.reactions[i];
+                            if added {
+                                r.count += 1;
+                            } else {
+                                r.count = r.count.saturating_sub(1);
+                            }
+                            if mine {
+                                r.me = added;
+                            }
+                            if r.count == 0 {
+                                msg.reactions.remove(i);
+                            }
+                        }
+                        None if added => msg.reactions.push(discord_core::Reaction {
+                            emoji,
+                            count: 1,
+                            me: mine,
+                        }),
+                        None => {}
+                    }
+                }
+            }
+            AppEvent::Gateway(GatewayEvent::Latency(ms)) => {
+                self.ping_ms = Some(ms);
+                self.gateway_online = true;
+            }
+            AppEvent::Gateway(GatewayEvent::Ready { .. }) => {
+                self.gateway_online = true;
+            }
+            AppEvent::Gateway(GatewayEvent::Disconnected) => {
+                self.gateway_online = false;
+                self.ping_ms = None;
             }
             AppEvent::Gateway(GatewayEvent::GuildCreate(g)) => {
                 if !self.guilds.iter().any(|existing| existing.id == g.id) {
@@ -292,9 +410,26 @@ impl DiscordApp {
                 // react to directly today.
             }
             AppEvent::SendFailed(msg) => {
-                self.login_error = Some(msg); // reused as a generic status line
+                self.toast = Some((msg, std::time::Instant::now()));
             }
         }
+    }
+
+    fn find_message(&mut self, channel_id: &str, id: &str) -> Option<&mut Message> {
+        self.messages_by_channel
+            .get_mut(channel_id)?
+            .iter_mut()
+            .find(|m| m.id == id)
+    }
+
+    /// Unread totals for a server: (messages, mentions).
+    pub fn guild_unread(&self, guild_id: &str) -> (u32, u32) {
+        self.channels_by_guild
+            .get(guild_id)
+            .into_iter()
+            .flatten()
+            .filter_map(|c| self.unread.get(&c.id))
+            .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
     }
 
     pub fn submit_login(&mut self) {
@@ -383,6 +518,10 @@ impl DiscordApp {
     pub fn select_channel(&mut self, channel_id: String) {
         self.selected_channel = Some(channel_id.clone());
         self.view = MainView::Chat;
+        self.unread.remove(&channel_id);
+        self.reply_to = None;
+        self.editing = None;
+        self.compose_input.clear();
         if self.messages_by_channel.contains_key(&channel_id) {
             return;
         }
@@ -408,16 +547,78 @@ impl DiscordApp {
         if content.trim().is_empty() {
             return;
         }
+        let editing = self.editing.take();
+        let reply_to = self.reply_to.take().map(|m| m.id);
         let rest = self.rest.clone();
         let tx = self.event_tx.clone();
         self.rt.spawn(async move {
             let client = rest.lock().await;
-            if let Err(e) = client.send_message(&channel_id, &content).await {
+            let result = match editing {
+                Some((chan, msg)) => client.edit_message(&chan, &msg, &content).await,
+                None => client
+                    .send_message(&channel_id, &content, reply_to.as_deref())
+                    .await
+                    .map(|_| ()),
+            };
+            if let Err(e) = result {
                 let _ = tx.send(AppEvent::SendFailed(e.to_string()));
             }
-            // The sent message also arrives back via the Gateway's
-            // MESSAGE_CREATE event, so we don't need to push it into state
-            // here ourselves.
+            // The result also arrives via the Gateway (MESSAGE_CREATE /
+            // MESSAGE_UPDATE), so state is updated there.
+        });
+    }
+
+    pub fn start_edit(&mut self, message: &Message) {
+        self.reply_to = None;
+        self.compose_input = message.content.clone();
+        self.editing = Some((message.channel_id.clone(), message.id.clone()));
+    }
+
+    pub fn cancel_compose_mode(&mut self) {
+        if self.editing.take().is_some() {
+            self.compose_input.clear();
+        }
+        self.reply_to = None;
+    }
+
+    pub fn delete_message(&self, channel_id: String, message_id: String) {
+        let rest = self.rest.clone();
+        let tx = self.event_tx.clone();
+        self.rt.spawn(async move {
+            let client = rest.lock().await;
+            if let Err(e) = client.delete_message(&channel_id, &message_id).await {
+                let _ = tx.send(AppEvent::SendFailed(e.to_string()));
+            }
+        });
+    }
+
+    /// Adds the reaction, or removes it if it is already mine.
+    pub fn toggle_reaction(&self, message: &Message, emoji: discord_core::Emoji) {
+        let have = message.reactions.iter().any(|r| r.emoji == emoji && r.me);
+        let (channel_id, message_id) = (message.channel_id.clone(), message.id.clone());
+        let rest = self.rest.clone();
+        let tx = self.event_tx.clone();
+        self.rt.spawn(async move {
+            let client = rest.lock().await;
+            if let Err(e) = client
+                .set_reaction(&channel_id, &message_id, &emoji, !have)
+                .await
+            {
+                let _ = tx.send(AppEvent::SendFailed(e.to_string()));
+            }
+        });
+    }
+
+    pub fn set_status(&mut self, status: &str) {
+        self.status = status.to_string();
+        let rest = self.rest.clone();
+        let tx = self.event_tx.clone();
+        let status = status.to_string();
+        self.rt.spawn(async move {
+            let client = rest.lock().await;
+            if let Err(e) = client.set_status(&status).await {
+                let _ = tx.send(AppEvent::SendFailed(e.to_string()));
+            }
         });
     }
 

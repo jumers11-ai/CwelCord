@@ -9,6 +9,27 @@ use egui::{Align, Color32, Context, Layout, RichText, Rounding, ScrollArea, Stro
 pub fn show(app: &mut DiscordApp, ctx: &Context) {
     let mut do_logout = false;
 
+    egui::TopBottomPanel::top("home_header")
+        .frame(
+            egui::Frame::none()
+                .fill(theme::PANEL)
+                .stroke(Stroke::new(1.0_f32, theme::STROKE))
+                .inner_margin(egui::Margin::symmetric(14.0, 10.0)),
+        )
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("CwelCord")
+                        .heading()
+                        .strong()
+                        .color(theme::ACCENT_SOFT),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    theme::ping_pill(ui, app.gateway_online, app.ping_ms);
+                });
+            });
+        });
+
     egui::TopBottomPanel::bottom("user_bar")
         .frame(
             egui::Frame::none()
@@ -22,6 +43,7 @@ pub fn show(app: &mut DiscordApp, ctx: &Context) {
                     crate::ui::avatar::show(app, ui, 34.0, me.display_name(), me.avatar_url(64));
                     ui.label(RichText::new(me.display_name()).strong());
                 }
+                status_menu(app, ui);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let logout = egui::Button::new(RichText::new("Wyloguj").color(theme::DANGER))
                         .rounding(Rounding::same(20.0));
@@ -61,6 +83,8 @@ pub fn show(app: &mut DiscordApp, ctx: &Context) {
                             Stroke::new(2.5_f32, theme::ACCENT_SOFT),
                         );
                     }
+                    let (count, mentions) = app.guild_unread(&id);
+                    theme::badge(ui, resp.rect, count, mentions > 0);
                     if resp.clicked() {
                         app.select_guild(id);
                     }
@@ -93,6 +117,23 @@ pub fn show(app: &mut DiscordApp, ctx: &Context) {
                 ui.label(RichText::new(guild_name).heading().strong());
             });
         ui.add_space(4.0);
+        if ui
+            .add(
+                egui::Button::new(RichText::new("Rozmowa głosowa / wideo (podgląd)").strong())
+                    .rounding(Rounding::same(22.0))
+                    .min_size(Vec2::new(ui.available_width(), 44.0)),
+            )
+            .clicked()
+        {
+            app.call = Some(crate::state::CallState {
+                muted: false,
+                deafened: false,
+                camera: false,
+                started: std::time::Instant::now(),
+            });
+            app.view = crate::state::MainView::Call;
+        }
+        ui.add_space(4.0);
         ui.label(
             RichText::new("KANAŁY TEKSTOWE")
                 .small()
@@ -113,7 +154,11 @@ pub fn show(app: &mut DiscordApp, ctx: &Context) {
                 for channel in text_channels {
                     let name = channel.name.clone().unwrap_or_else(|| channel.id.clone());
                     let selected = app.selected_channel.as_deref() == Some(channel.id.as_str());
-                    let label = RichText::new(format!("#  {name}")).size(17.0);
+                    let (unread, mentions) = app.unread.get(&channel.id).copied().unwrap_or((0, 0));
+                    let mut label = RichText::new(format!("#  {name}")).size(17.0);
+                    if unread > 0 {
+                        label = label.strong();
+                    }
                     let button = egui::Button::new(label)
                         .fill(if selected {
                             theme::CARD_HOVER
@@ -122,7 +167,14 @@ pub fn show(app: &mut DiscordApp, ctx: &Context) {
                         })
                         .stroke(Stroke::NONE)
                         .min_size(Vec2::new(0.0, 46.0));
-                    if ui.add(button).clicked() {
+                    let resp = ui.add(button);
+                    theme::badge(
+                        ui,
+                        resp.rect.translate(Vec2::new(-6.0, 11.0)),
+                        unread,
+                        mentions > 0,
+                    );
+                    if resp.clicked() {
                         app.select_channel(channel.id.clone());
                     }
                 }
@@ -133,4 +185,25 @@ pub fn show(app: &mut DiscordApp, ctx: &Context) {
     if do_logout {
         app.logout();
     }
+}
+
+fn status_menu(app: &mut DiscordApp, ui: &mut egui::Ui) {
+    const STATUSES: [(&str, &str, Color32); 4] = [
+        ("online", "Dostępny", Color32::from_rgb(80, 220, 140)),
+        ("idle", "Zaraz wracam", Color32::from_rgb(255, 200, 80)),
+        ("dnd", "Nie przeszkadzać", Color32::from_rgb(240, 80, 90)),
+        ("invisible", "Niewidoczny", Color32::from_rgb(150, 146, 198)),
+    ];
+    let current = STATUSES
+        .iter()
+        .find(|s| s.0 == app.status)
+        .unwrap_or(&STATUSES[0]);
+    ui.menu_button(RichText::new(current.1).small().color(current.2), |ui| {
+        for (key, label, color) in STATUSES {
+            if ui.button(RichText::new(label).color(color)).clicked() {
+                app.set_status(key);
+                ui.close_menu();
+            }
+        }
+    });
 }

@@ -201,13 +201,22 @@ impl RestClient {
         Ok(resp.json().await?)
     }
 
-    pub async fn send_message(&self, channel_id: &str, content: &str) -> Result<Message, Error> {
+    pub async fn send_message(
+        &self,
+        channel_id: &str,
+        content: &str,
+        reply_to: Option<&str>,
+    ) -> Result<Message, Error> {
         self.require_token()?;
+        let mut body = json!({ "content": content });
+        if let Some(id) = reply_to {
+            body["message_reference"] = json!({ "message_id": id, "channel_id": channel_id });
+        }
         let resp = self
             .http
             .post(format!("{API_BASE}/channels/{channel_id}/messages"))
             .headers(self.headers())
-            .json(&json!({ "content": content }))
+            .json(&body)
             .send()
             .await?;
         if !resp.status().is_success() {
@@ -215,6 +224,83 @@ impl RestClient {
             return Err(Error::Unexpected(format!("send_message failed: {text}")));
         }
         Ok(resp.json().await?)
+    }
+}
+
+impl RestClient {
+    async fn expect_ok(&self, resp: reqwest::Response, what: &str) -> Result<(), Error> {
+        if resp.status().is_success() {
+            return Ok(());
+        }
+        let text = resp.text().await.unwrap_or_default();
+        Err(Error::Unexpected(format!("{what} failed: {text}")))
+    }
+
+    pub async fn edit_message(
+        &self,
+        channel_id: &str,
+        message_id: &str,
+        content: &str,
+    ) -> Result<(), Error> {
+        self.require_token()?;
+        let resp = self
+            .http
+            .patch(format!(
+                "{API_BASE}/channels/{channel_id}/messages/{message_id}"
+            ))
+            .headers(self.headers())
+            .json(&json!({ "content": content }))
+            .send()
+            .await?;
+        self.expect_ok(resp, "edit_message").await
+    }
+
+    pub async fn delete_message(&self, channel_id: &str, message_id: &str) -> Result<(), Error> {
+        self.require_token()?;
+        let resp = self
+            .http
+            .delete(format!(
+                "{API_BASE}/channels/{channel_id}/messages/{message_id}"
+            ))
+            .headers(self.headers())
+            .send()
+            .await?;
+        self.expect_ok(resp, "delete_message").await
+    }
+
+    /// Adds (`add == true`) or removes the current user's reaction.
+    pub async fn set_reaction(
+        &self,
+        channel_id: &str,
+        message_id: &str,
+        emoji: &crate::models::Emoji,
+        add: bool,
+    ) -> Result<(), Error> {
+        self.require_token()?;
+        let url = format!(
+            "{API_BASE}/channels/{channel_id}/messages/{message_id}/reactions/{}/@me",
+            emoji.api_path()
+        );
+        let req = if add {
+            self.http.put(url)
+        } else {
+            self.http.delete(url)
+        };
+        let resp = req.headers(self.headers()).send().await?;
+        self.expect_ok(resp, "reaction").await
+    }
+
+    /// Sets the presence shown to others: online, idle, dnd or invisible.
+    pub async fn set_status(&self, status: &str) -> Result<(), Error> {
+        self.require_token()?;
+        let resp = self
+            .http
+            .patch(format!("{API_BASE}/users/@me/settings"))
+            .headers(self.headers())
+            .json(&json!({ "status": status }))
+            .send()
+            .await?;
+        self.expect_ok(resp, "set_status").await
     }
 }
 

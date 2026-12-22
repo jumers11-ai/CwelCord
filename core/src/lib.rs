@@ -25,5 +25,5 @@ mod models_test;
 
 pub use error::Error;
 pub use gateway::GatewayEvent;
-pub use models::{Attachment, Channel, Guild, Message, User};
+pub use models::{Attachment, Channel, Emoji, Guild, Message, Reaction, User};
 pub use rest::RestClient;

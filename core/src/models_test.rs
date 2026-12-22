@@ -73,3 +73,31 @@ mod tests {
         assert_eq!(message.author.display_name(), "ktos");
     }
 }
+
+#[test]
+fn emoji_api_path_encodes_unicode_and_custom() {
+    use crate::models::Emoji;
+    let thumbs = Emoji {
+        id: None,
+        name: Some("👍".into()),
+    };
+    assert_eq!(thumbs.api_path(), "%F0%9F%91%8D");
+    let custom = Emoji {
+        id: Some("42".into()),
+        name: Some("kek".into()),
+    };
+    assert_eq!(custom.api_path(), "kek:42");
+    assert_eq!(custom.label(), ":kek:");
+}
+
+#[test]
+fn message_with_reply_and_reactions_parses() {
+    let json = r#"{"id":"1","channel_id":"2","author":{"id":"3","username":"a"},
+      "content":"hi","timestamp":"t","edited_timestamp":"e",
+      "referenced_message":{"id":"0","channel_id":"2","author":{"id":"4","username":"b"},"content":"yo","timestamp":"t"},
+      "reactions":[{"emoji":{"id":null,"name":"🔥"},"count":3,"me":true}]}"#;
+    let m: crate::models::Message = serde_json::from_str(json).unwrap();
+    assert_eq!(m.referenced_message.unwrap().content, "yo");
+    assert_eq!(m.reactions[0].count, 3);
+    assert!(m.reactions[0].me);
+}

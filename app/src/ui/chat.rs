@@ -1,7 +1,7 @@
 use crate::state::{image_uri, DiscordApp, MainView};
 use crate::ui::theme;
 use discord_core::markdown::{self, Block, Span};
-use discord_core::Message;
+use discord_core::{Emoji, Message};
 use egui::{Color32, Context, RichText, ScrollArea, Stroke, Ui, Vec2};
 
 pub fn show(app: &mut DiscordApp, ctx: &Context) {
@@ -41,6 +41,9 @@ pub fn show(app: &mut DiscordApp, ctx: &Context) {
                         .heading()
                         .strong(),
                 );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    theme::ping_pill(ui, app.gateway_online, app.ping_ms);
+                });
             });
         });
 
@@ -52,6 +55,23 @@ pub fn show(app: &mut DiscordApp, ctx: &Context) {
                 .inner_margin(egui::Margin::symmetric(10.0, 8.0)),
         )
         .show(ctx, |ui| {
+            let banner = if app.editing.is_some() {
+                Some("Edytujesz wiadomość".to_string())
+            } else {
+                app.reply_to
+                    .as_ref()
+                    .map(|m| format!("Odpowiadasz: {}", m.author.display_name()))
+            };
+            if let Some(text) = banner {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(text).small().color(theme::ACCENT_SOFT));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("Anuluj").clicked() {
+                            app.cancel_compose_mode();
+                        }
+                    });
+                });
+            }
             ui.horizontal(|ui| {
                 let width = ui.available_width() - 46.0 - ui.spacing().item_spacing.x - 32.0;
                 let response = ui.add(
@@ -101,11 +121,34 @@ fn show_message(app: &mut DiscordApp, ui: &mut Ui, message: &Message) {
 
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
-            ui.label(
-                RichText::new(message.author.display_name())
-                    .strong()
-                    .color(theme::name_color(message.author.display_name())),
-            );
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(message.author.display_name())
+                        .strong()
+                        .color(theme::name_color(message.author.display_name())),
+                );
+                if message.edited_timestamp.is_some() {
+                    ui.label(RichText::new("(edytowano)").small().color(theme::TEXT_WEAK));
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    message_menu(app, ui, message);
+                });
+            });
+            if let Some(reply) = &message.referenced_message {
+                let mut preview: String = reply.content.chars().take(60).collect();
+                if reply.content.chars().count() > 60 {
+                    preview.push_str("...");
+                }
+                ui.label(
+                    RichText::new(format!(
+                        "Odp. do {}: {}",
+                        reply.author.display_name(),
+                        preview
+                    ))
+                    .small()
+                    .color(theme::TEXT_WEAK),
+                );
+            }
             for block in markdown::parse(&message.content, &message.mentions) {
                 show_block(ui, &block);
             }
@@ -131,7 +174,63 @@ fn show_message(app: &mut DiscordApp, ui: &mut Ui, message: &Message) {
                     ui.hyperlink_to(format!("📎 {}", attachment.filename), &attachment.url);
                 }
             }
+            if !message.reactions.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    for r in &message.reactions {
+                        let fill = if r.me { theme::ACCENT } else { theme::CARD };
+                        let button = egui::Button::new(
+                            RichText::new(format!("{} {}", r.emoji.label(), r.count)).small(),
+                        )
+                        .fill(fill)
+                        .rounding(egui::Rounding::same(14.0))
+                        .min_size(Vec2::new(0.0, 28.0));
+                        if ui.add(button).clicked() {
+                            app.toggle_reaction(message, r.emoji.clone());
+                        }
+                    }
+                });
+            }
         });
+    });
+}
+
+/// "..." button with the per-message actions (touch friendly: no long-press
+/// needed).
+fn message_menu(app: &mut DiscordApp, ui: &mut Ui, message: &Message) {
+    let mine = app.me.as_ref().is_some_and(|u| u.id == message.author.id);
+    ui.spacing_mut().interact_size.y = 24.0;
+    ui.spacing_mut().button_padding = Vec2::new(8.0, 2.0);
+    ui.menu_button(RichText::new("...").color(theme::TEXT_WEAK), |ui| {
+        ui.horizontal(|ui| {
+            for e in ["👍", "❤", "🔥", "😂", "😮"] {
+                if ui.button(e).clicked() {
+                    let emoji = Emoji {
+                        id: None,
+                        name: Some(e.to_string()),
+                    };
+                    app.toggle_reaction(message, emoji);
+                    ui.close_menu();
+                }
+            }
+        });
+        if ui.button("Odpowiedz").clicked() {
+            app.editing = None;
+            app.reply_to = Some(message.clone());
+            ui.close_menu();
+        }
+        if mine {
+            if ui.button("Edytuj").clicked() {
+                app.start_edit(message);
+                ui.close_menu();
+            }
+            if ui
+                .button(RichText::new("Usuń").color(theme::DANGER))
+                .clicked()
+            {
+                app.delete_message(message.channel_id.clone(), message.id.clone());
+                ui.close_menu();
+            }
+        }
     });
 }
 

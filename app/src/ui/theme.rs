@@ -131,3 +131,73 @@ pub fn send_button(ui: &mut Ui) -> Response {
     ));
     resp
 }
+
+pub fn ping_color(ms: Option<u64>) -> Color32 {
+    match ms {
+        None => TEXT_WEAK,
+        Some(m) if m < 120 => Color32::from_rgb(80, 220, 140),
+        Some(m) if m < 300 => Color32::from_rgb(255, 200, 80),
+        Some(_) => DANGER,
+    }
+}
+
+/// Small "● 42 ms" pill; grey and "offline" while the Gateway is down.
+pub fn ping_pill(ui: &mut Ui, online: bool, ms: Option<u64>) {
+    let (text, color) = match (online, ms) {
+        (true, Some(m)) => (format!("{m} ms"), ping_color(ms)),
+        (true, None) => ("łączenie…".to_string(), TEXT_WEAK),
+        (false, _) => ("offline".to_string(), DANGER),
+    };
+    egui::Frame::none()
+        .fill(CARD)
+        .stroke(Stroke::new(1.0_f32, STROKE))
+        .rounding(Rounding::same(14.0))
+        .inner_margin(egui::Margin::symmetric(10.0, 4.0))
+        .show(ui, |ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+            ui.painter().circle_filled(rect.center(), 4.5, color);
+            ui.label(RichText::new(text).small().color(color));
+        });
+}
+
+/// Red count bubble drawn over the top-right corner of `rect`.
+pub fn badge(ui: &Ui, rect: egui::Rect, count: u32, mention: bool) {
+    if count == 0 {
+        return;
+    }
+    let text = if count > 99 {
+        "99+".to_string()
+    } else {
+        count.to_string()
+    };
+    let center = rect.right_top() + Vec2::new(-4.0, 6.0);
+    let fill = if mention { DANGER } else { ACCENT };
+    let r = if text.len() > 1 { 10.0 } else { 8.5 };
+    ui.painter().circle_filled(center, r + 2.0, BG);
+    ui.painter().circle_filled(center, r, fill);
+    ui.painter().text(
+        center,
+        egui::Align2::CENTER_CENTER,
+        text,
+        FontId::proportional(11.0),
+        Color32::WHITE,
+    );
+}
+
+/// Transient error line at the bottom of the screen (5 s).
+pub fn toast(ctx: &Context, message: &str) {
+    egui::Area::new(egui::Id::new("toast"))
+        .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -90.0))
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            egui::Frame::none()
+                .fill(Color32::from_rgb(70, 24, 40))
+                .stroke(Stroke::new(1.0_f32, DANGER))
+                .rounding(Rounding::same(16.0))
+                .inner_margin(egui::Margin::symmetric(14.0, 10.0))
+                .show(ui, |ui| {
+                    ui.set_max_width(320.0);
+                    ui.label(RichText::new(message).small());
+                });
+        });
+}

@@ -12,7 +12,7 @@
 //! `connect_and_run` again to start a fresh session.
 
 use crate::error::Error;
-use crate::models::{Guild, Message};
+use crate::models::{Emoji, Guild, Message};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -26,6 +26,26 @@ pub enum GatewayEvent {
         session_id: String,
     },
     MessageCreate(Message),
+    /// Partial update: only the fields Discord sent are `Some`.
+    MessageUpdate {
+        id: String,
+        channel_id: String,
+        content: Option<String>,
+        edited_timestamp: Option<String>,
+    },
+    MessageDelete {
+        id: String,
+        channel_id: String,
+    },
+    Reaction {
+        channel_id: String,
+        message_id: String,
+        user_id: String,
+        emoji: Emoji,
+        added: bool,
+    },
+    /// Round-trip time of the last heartbeat, in milliseconds.
+    Latency(u64),
     GuildCreate(Guild),
     /// Something we received but don't specially handle yet; the string is
     /// the dispatch event name (e.g. "MESSAGE_UPDATE").
@@ -78,11 +98,14 @@ pub async fn connect_and_run(
 
     let mut heartbeat_timer = tokio::time::interval(Duration::from_millis(heartbeat_interval));
     heartbeat_timer.tick().await; // first tick fires immediately; we just identified
+    let mut last_seq: Option<i64> = None;
+    let mut hb_sent_at: Option<std::time::Instant> = None;
 
     loop {
         tokio::select! {
             _ = heartbeat_timer.tick() => {
-                let hb = json!({ "op": 1, "d": Value::Null });
+                let hb = json!({ "op": 1, "d": last_seq });
+                hb_sent_at = Some(std::time::Instant::now());
                 write.send(WsMessage::Text(hb.to_string())).await?;
             }
             msg = read.next() => {
@@ -95,8 +118,16 @@ pub async fn connect_and_run(
                     continue;
                 }
                 let val: Value = serde_json::from_str(msg.to_text()?)?;
+                if let Some(s) = val["s"].as_i64() {
+                    last_seq = Some(s);
+                }
                 match val["op"].as_i64() {
                     Some(0) => handle_dispatch(&val, &tx),
+                    Some(11) => {
+                        if let Some(t) = hb_sent_at.take() {
+                            let _ = tx.send(GatewayEvent::Latency(t.elapsed().as_millis() as u64));
+                        }
+                    }
                     Some(7) | Some(9) => {
                         // Reconnect requested / session invalidated. A fuller
                         // client would resume (op 6) using the session id and
@@ -124,6 +155,40 @@ fn handle_dispatch(val: &Value, tx: &mpsc::UnboundedSender<GatewayEvent>) {
         "MESSAGE_CREATE" => {
             if let Ok(m) = serde_json::from_value::<Message>(d.clone()) {
                 let _ = tx.send(GatewayEvent::MessageCreate(m));
+            }
+        }
+        "MESSAGE_UPDATE" => {
+            if let (Some(id), Some(channel_id)) = (d["id"].as_str(), d["channel_id"].as_str()) {
+                let _ = tx.send(GatewayEvent::MessageUpdate {
+                    id: id.into(),
+                    channel_id: channel_id.into(),
+                    content: d["content"].as_str().map(str::to_string),
+                    edited_timestamp: d["edited_timestamp"].as_str().map(str::to_string),
+                });
+            }
+        }
+        "MESSAGE_DELETE" => {
+            if let (Some(id), Some(channel_id)) = (d["id"].as_str(), d["channel_id"].as_str()) {
+                let _ = tx.send(GatewayEvent::MessageDelete {
+                    id: id.into(),
+                    channel_id: channel_id.into(),
+                });
+            }
+        }
+        "MESSAGE_REACTION_ADD" | "MESSAGE_REACTION_REMOVE" => {
+            if let (Some(channel_id), Some(message_id), Some(user_id), Ok(emoji)) = (
+                d["channel_id"].as_str(),
+                d["message_id"].as_str(),
+                d["user_id"].as_str(),
+                serde_json::from_value::<Emoji>(d["emoji"].clone()),
+            ) {
+                let _ = tx.send(GatewayEvent::Reaction {
+                    channel_id: channel_id.into(),
+                    message_id: message_id.into(),
+                    user_id: user_id.into(),
+                    emoji,
+                    added: t == "MESSAGE_REACTION_ADD",
+                });
             }
         }
         "GUILD_CREATE" => {
