@@ -15,6 +15,9 @@ pub struct Span {
     pub strike: bool,
     pub code: bool,
     pub link: Option<String>,
+    pub spoiler: bool,
+    /// Image URL when this span is a custom emoji (`text` is `:name:`).
+    pub emoji_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +87,7 @@ struct Style {
     italic: bool,
     underline: bool,
     strike: bool,
+    spoiler: bool,
 }
 
 fn flush(spans: &mut Vec<Span>, cur: &mut String, st: Style) {
@@ -96,6 +100,7 @@ fn flush(spans: &mut Vec<Span>, cur: &mut String, st: Style) {
         italic: st.italic,
         underline: st.underline,
         strike: st.strike,
+        spoiler: st.spoiler,
         ..Span::default()
     });
 }
@@ -164,6 +169,16 @@ pub fn inline(line: &str, mentions: &[User]) -> Vec<Span> {
         if c == '<' {
             if let Some(off) = chars[i + 1..].iter().take(80).position(|x| *x == '>') {
                 let inner: String = chars[i + 1..i + 1 + off].iter().collect();
+                if let Some((name, url)) = custom_emoji(&inner) {
+                    flush(&mut spans, &mut cur, st);
+                    spans.push(Span {
+                        text: format!(":{name}:"),
+                        emoji_url: Some(url),
+                        ..Span::default()
+                    });
+                    i += off + 2;
+                    continue;
+                }
                 if let Some(text) = special(&inner, mentions) {
                     cur.push_str(&text);
                     i += off + 2;
@@ -172,12 +187,13 @@ pub fn inline(line: &str, mentions: &[User]) -> Vec<Span> {
             }
         }
         let mut toggled = false;
-        for d in ["**", "__", "~~", "*", "_"] {
+        for d in ["||", "**", "__", "~~", "*", "_"] {
             if !starts(&chars, i, d) {
                 continue;
             }
             let len = d.chars().count();
             let flag = match d {
+                "||" => &mut st.spoiler,
                 "**" => &mut st.bold,
                 "__" => &mut st.underline,
                 "~~" => &mut st.strike,
@@ -202,6 +218,7 @@ pub fn inline(line: &str, mentions: &[User]) -> Vec<Span> {
                 let before = st;
                 flush(&mut spans, &mut cur, before);
                 match d {
+                    "||" => st.spoiler = new,
                     "**" => st.bold = new,
                     "__" => st.underline = new,
                     "~~" => st.strike = new,
@@ -220,6 +237,24 @@ pub fn inline(line: &str, mentions: &[User]) -> Vec<Span> {
     }
     flush(&mut spans, &mut cur, st);
     spans
+}
+
+/// `<:name:id>` / `<a:name:id>` -> (name, CDN image URL).
+fn custom_emoji(inner: &str) -> Option<(String, String)> {
+    let animated = inner.starts_with("a:");
+    let rest = inner
+        .strip_prefix("a:")
+        .or_else(|| inner.strip_prefix(':'))?;
+    let (name, id) = rest.split_once(':')?;
+    if name.is_empty() || id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    // Animated emoji are shown as their first frame (PNG).
+    let _ = animated;
+    Some((
+        name.to_string(),
+        format!("https://cdn.discordapp.com/emojis/{id}.png?size=48"),
+    ))
 }
 
 /// `<@id>`, `<@!id>`, `<@&id>`, `<#id>`, `<:name:id>`, `<a:name:id>`.
@@ -315,7 +350,22 @@ mod tests {
             avatar: None,
         };
         let s = inline("hej <@42> <:kek:123> <a:wow:9> <#5>", &[user]);
-        assert_eq!(s[0].text, "hej @Ktoś :kek: :wow: #kanał");
+        let all: String = s.iter().map(|x| x.text.as_str()).collect();
+        assert_eq!(all, "hej @Ktoś :kek: :wow: #kanał");
+        let emoji: Vec<_> = s.iter().filter_map(|x| x.emoji_url.as_deref()).collect();
+        assert_eq!(emoji.len(), 2);
+        assert!(emoji[0].ends_with("/emojis/123.png?size=48"));
+    }
+
+    #[test]
+    fn spoilers() {
+        let s = inline("a ||sekret|| b", &[]);
+        assert_eq!(s.len(), 3);
+        assert!(!s[0].spoiler && s[1].spoiler && !s[2].spoiler);
+        assert_eq!(s[1].text, "sekret");
+        // unclosed stays literal
+        let s = inline("a || b", &[]);
+        assert!(s.iter().all(|x| !x.spoiler));
     }
 
     #[test]

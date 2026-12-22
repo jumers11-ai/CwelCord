@@ -66,11 +66,37 @@ pub struct Channel {
     pub position: Option<i64>,
     #[serde(default)]
     pub parent_id: Option<String>,
+    /// For DMs and group DMs: the other people.
+    #[serde(default)]
+    pub recipients: Vec<User>,
+    #[serde(default)]
+    pub last_message_id: Option<String>,
 }
 
 impl Channel {
     pub fn is_text_channel(&self) -> bool {
         self.kind == CHANNEL_TYPE_GUILD_TEXT
+    }
+
+    /// 1:1 or group direct message.
+    pub fn is_dm(&self) -> bool {
+        self.kind == 1 || self.kind == 3
+    }
+
+    /// Channel name, or the recipients' names for a DM.
+    pub fn display_name(&self) -> String {
+        if let Some(n) = self.name.as_deref().filter(|n| !n.is_empty()) {
+            return n.to_string();
+        }
+        if !self.recipients.is_empty() {
+            return self
+                .recipients
+                .iter()
+                .map(|u| u.display_name().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+        }
+        self.id.clone()
     }
 }
 

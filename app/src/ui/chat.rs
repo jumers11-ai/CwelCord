@@ -9,12 +9,12 @@ pub fn show(app: &mut DiscordApp, ctx: &Context) {
         app.view = MainView::Servers;
         return;
     };
-    let channel_name = app
+    let (channel_name, is_dm) = app
         .channels_by_guild
         .values()
         .flatten()
         .find(|c| c.id == channel_id)
-        .and_then(|c| c.name.clone())
+        .map(|c| (c.display_name(), c.is_dm()))
         .unwrap_or_default();
 
     egui::TopBottomPanel::top("chat_header")
@@ -37,9 +37,13 @@ pub fn show(app: &mut DiscordApp, ctx: &Context) {
                     app.view = MainView::Servers;
                 }
                 ui.label(
-                    RichText::new(format!("# {channel_name}"))
-                        .heading()
-                        .strong(),
+                    RichText::new(if is_dm {
+                        channel_name.clone()
+                    } else {
+                        format!("# {channel_name}")
+                    })
+                    .heading()
+                    .strong(),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     theme::ping_pill(ui, app.gateway_online, app.ping_ms);
@@ -104,6 +108,21 @@ pub fn show(app: &mut DiscordApp, ctx: &Context) {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.add_space(6.0);
+                if !messages.is_empty() && !app.history_done.contains(&channel_id) {
+                    if app.history_loading.contains(&channel_id) {
+                        ui.vertical_centered(|ui| ui.spinner());
+                    } else if ui
+                        .add(
+                            egui::Button::new(RichText::new("Wczytaj starsze wiadomości").small())
+                                .rounding(egui::Rounding::same(18.0))
+                                .min_size(Vec2::new(ui.available_width(), 36.0)),
+                        )
+                        .clicked()
+                    {
+                        app.load_older(&channel_id);
+                    }
+                    ui.add_space(6.0);
+                }
                 for message in &messages {
                     show_message(app, ui, message);
                     ui.add_space(8.0);
@@ -153,7 +172,7 @@ fn show_message(app: &mut DiscordApp, ui: &mut Ui, message: &Message) {
                 );
             }
             for block in markdown::parse(&message.content, &message.mentions) {
-                show_block(ui, &block);
+                show_block(app, ui, &block);
             }
             show_attachments(app, ui, message);
             for embed in &message.embeds {
@@ -227,16 +246,16 @@ fn message_menu(app: &mut DiscordApp, ui: &mut Ui, message: &Message) {
     });
 }
 
-fn show_block(ui: &mut Ui, block: &Block) {
+fn show_block(app: &mut DiscordApp, ui: &mut Ui, block: &Block) {
     match block {
-        Block::Paragraph(spans) => show_spans(ui, spans, None),
+        Block::Paragraph(spans) => show_spans(app, ui, spans, None),
         Block::Heading(level, spans) => {
             let size = match level {
                 1 => 22.0,
                 2 => 19.0,
                 _ => 16.0,
             };
-            show_spans(ui, spans, Some(size));
+            show_spans(app, ui, spans, Some(size));
         }
         Block::Quote(spans) => {
             let inner = egui::Frame::none()
@@ -248,7 +267,7 @@ fn show_block(ui: &mut Ui, block: &Block) {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         for span in spans {
-                            show_span(ui, span, None);
+                            show_span(app, ui, span, None);
                         }
                     });
                 });
@@ -266,7 +285,7 @@ fn show_block(ui: &mut Ui, block: &Block) {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.label("• ");
                 for span in spans {
-                    show_span(ui, span, None);
+                    show_span(app, ui, span, None);
                 }
             });
         }
@@ -282,16 +301,25 @@ fn show_block(ui: &mut Ui, block: &Block) {
     }
 }
 
-fn show_spans(ui: &mut Ui, spans: &[Span], size: Option<f32>) {
+fn show_spans(app: &mut DiscordApp, ui: &mut Ui, spans: &[Span], size: Option<f32>) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         for span in spans {
-            show_span(ui, span, size);
+            show_span(app, ui, span, size);
         }
     });
 }
 
-fn show_span(ui: &mut Ui, span: &Span, size: Option<f32>) {
+fn show_span(app: &mut DiscordApp, ui: &mut Ui, span: &Span, size: Option<f32>) {
+    if let Some(url) = &span.emoji_url {
+        if let Some(bytes) = app.image(url) {
+            ui.add(
+                egui::Image::from_bytes(image_uri(url), bytes).fit_to_exact_size(Vec2::splat(22.0)),
+            );
+            return;
+        }
+        // still loading or failed: fall through and show ":name:"
+    }
     let mut text = RichText::new(&span.text);
     if let Some(size) = size {
         text = text.size(size).strong();
@@ -310,6 +338,23 @@ fn show_span(ui: &mut Ui, span: &Span, size: Option<f32>) {
     }
     if span.code {
         text = text.code();
+    }
+    if span.spoiler {
+        let id = egui::Id::new(("spoiler", &span.text));
+        let shown = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+        let label = if shown {
+            egui::Label::new(text.background_color(theme::CARD))
+        } else {
+            egui::Label::new(
+                RichText::new(&span.text)
+                    .color(theme::STROKE)
+                    .background_color(theme::STROKE),
+            )
+        };
+        if ui.add(label.sense(egui::Sense::click())).clicked() {
+            ui.data_mut(|d| d.insert_temp(id, !shown));
+        }
+        return;
     }
     match &span.link {
         Some(url) => {
@@ -457,13 +502,13 @@ fn show_embed(app: &mut DiscordApp, ui: &mut Ui, embed: &discord_core::Embed) {
             }
             if let Some(desc) = &embed.description {
                 for block in markdown::parse(desc, &[]) {
-                    show_block(ui, &block);
+                    show_block(app, ui, &block);
                 }
             }
             for field in &embed.fields {
                 ui.label(RichText::new(&field.name).small().strong());
                 for block in markdown::parse(&field.value, &[]) {
-                    show_block(ui, &block);
+                    show_block(app, ui, &block);
                 }
             }
             match (&image_url, &thumb_url) {

@@ -64,6 +64,26 @@ pub fn show(app: &mut DiscordApp, ctx: &Context) {
         )
         .show(ctx, |ui| {
             ScrollArea::vertical().show(ui, |ui| {
+                let dm_selected = app.selected_guild.as_deref() == Some("@me");
+                let (count, mentions) = app.guild_unread("@me");
+                let dm = egui::Button::new(RichText::new("DM").strong().color(if dm_selected {
+                    Color32::WHITE
+                } else {
+                    theme::ACCENT_SOFT
+                }))
+                .fill(if dm_selected {
+                    theme::ACCENT
+                } else {
+                    theme::CARD
+                })
+                .rounding(Rounding::same(26.0))
+                .min_size(Vec2::splat(52.0));
+                let resp = ui.add(dm).on_hover_text("Wiadomości prywatne");
+                theme::badge(ui, resp.rect, count, mentions > 0);
+                if resp.clicked() {
+                    app.select_guild("@me".to_string());
+                }
+                ui.add_space(4.0);
                 let guilds: Vec<(String, String, Option<String>)> = app
                     .guilds
                     .iter()
@@ -121,12 +141,16 @@ pub fn show(app: &mut DiscordApp, ctx: &Context) {
             });
             return;
         };
-        let guild_name = app
-            .guilds
-            .iter()
-            .find(|g| g.id == guild_id)
-            .map(|g| g.name.clone())
-            .unwrap_or_default();
+        let is_dm_list = guild_id == "@me";
+        let guild_name = if is_dm_list {
+            "Wiadomości prywatne".to_string()
+        } else {
+            app.guilds
+                .iter()
+                .find(|g| g.id == guild_id)
+                .map(|g| g.name.clone())
+                .unwrap_or_default()
+        };
 
         egui::Frame::none()
             .fill(theme::CARD)
@@ -156,9 +180,13 @@ pub fn show(app: &mut DiscordApp, ctx: &Context) {
         }
         ui.add_space(4.0);
         ui.label(
-            RichText::new("KANAŁY TEKSTOWE")
-                .small()
-                .color(theme::TEXT_WEAK),
+            RichText::new(if is_dm_list {
+                "ROZMOWY"
+            } else {
+                "KANAŁY TEKSTOWE"
+            })
+            .small()
+            .color(theme::TEXT_WEAK),
         );
 
         let channels: Vec<Channel> = app
@@ -166,17 +194,41 @@ pub fn show(app: &mut DiscordApp, ctx: &Context) {
             .get(&guild_id)
             .cloned()
             .unwrap_or_default();
-        let mut text_channels: Vec<&Channel> =
-            channels.iter().filter(|c| c.is_text_channel()).collect();
-        text_channels.sort_by_key(|c| c.position.unwrap_or(0));
+        let mut text_channels: Vec<&Channel> = channels
+            .iter()
+            .filter(|c| {
+                if is_dm_list {
+                    c.is_dm()
+                } else {
+                    c.is_text_channel()
+                }
+            })
+            .collect();
+        if is_dm_list {
+            // Newest conversation first (snowflake ids: longer / larger = newer).
+            text_channels.sort_by(|a, b| {
+                let key = |c: &Channel| {
+                    let id = c.last_message_id.clone().unwrap_or_default();
+                    (id.len(), id)
+                };
+                key(b).cmp(&key(a))
+            });
+        } else {
+            text_channels.sort_by_key(|c| c.position.unwrap_or(0));
+        }
 
         ScrollArea::vertical().show(ui, |ui| {
             ui.with_layout(Layout::top_down_justified(Align::Min), |ui| {
                 for channel in text_channels {
-                    let name = channel.name.clone().unwrap_or_else(|| channel.id.clone());
+                    let name = channel.display_name();
                     let selected = app.selected_channel.as_deref() == Some(channel.id.as_str());
                     let (unread, mentions) = app.unread.get(&channel.id).copied().unwrap_or((0, 0));
-                    let mut label = RichText::new(format!("#  {name}")).size(17.0);
+                    let mut label = RichText::new(if is_dm_list {
+                        name.clone()
+                    } else {
+                        format!("#  {name}")
+                    })
+                    .size(17.0);
                     if unread > 0 {
                         label = label.strong();
                     }

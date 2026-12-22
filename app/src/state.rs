@@ -67,6 +67,11 @@ pub enum AppEvent {
     },
     GuildsLoaded(Vec<Guild>),
     GuildsFailed(String),
+    OlderLoaded {
+        channel_id: String,
+        messages: Vec<Message>,
+        exhausted: bool,
+    },
     GatewayError(String),
     ChannelsLoaded {
         guild_id: String,
@@ -119,6 +124,9 @@ pub struct DiscordApp {
     pub status: String,
     pub call: Option<CallState>,
     pub toast: Option<(String, std::time::Instant)>,
+    /// Channels whose full history has been loaded / that are loading more.
+    pub history_done: std::collections::HashSet<String>,
+    pub history_loading: std::collections::HashSet<String>,
     pub guilds_loading: bool,
     /// Why the server list could not be loaded (shown until a retry works).
     pub guilds_error: Option<String>,
@@ -169,6 +177,8 @@ impl DiscordApp {
             status: "online".into(),
             call: None,
             toast: None,
+            history_done: Default::default(),
+            history_loading: Default::default(),
             guilds_loading: false,
             guilds_error: None,
             gateway_error: None,
@@ -230,6 +240,8 @@ impl DiscordApp {
         self.images.clear();
         self.compose_input.clear();
         self.unread.clear();
+        self.history_done.clear();
+        self.history_loading.clear();
         self.guilds_loading = false;
         self.guilds_error = None;
         self.gateway_error = None;
@@ -321,6 +333,23 @@ impl DiscordApp {
             }
             AppEvent::MeLoaded(user) => {
                 self.me = Some(user);
+            }
+            AppEvent::OlderLoaded {
+                channel_id,
+                messages,
+                exhausted,
+            } => {
+                self.history_loading.remove(&channel_id);
+                if exhausted {
+                    self.history_done.insert(channel_id.clone());
+                }
+                let list = self.messages_by_channel.entry(channel_id).or_default();
+                let mut merged: Vec<Message> = messages
+                    .into_iter()
+                    .filter(|m| !list.iter().any(|x| x.id == m.id))
+                    .collect();
+                merged.append(list);
+                *list = merged;
             }
             AppEvent::GuildsFailed(msg) => {
                 self.guilds_loading = false;
@@ -622,16 +651,64 @@ impl DiscordApp {
         });
     }
 
+    /// Loads one more page of older messages for the channel.
+    pub fn load_older(&mut self, channel_id: &str) {
+        if self.history_loading.contains(channel_id) || self.history_done.contains(channel_id) {
+            return;
+        }
+        let Some(first) = self
+            .messages_by_channel
+            .get(channel_id)
+            .and_then(|m| m.first())
+            .map(|m| m.id.clone())
+        else {
+            return;
+        };
+        self.history_loading.insert(channel_id.to_string());
+        let channel_id = channel_id.to_string();
+        let rest = self.rest.clone();
+        let tx = self.event_tx.clone();
+        self.rt.spawn(async move {
+            let client = rest.lock().await;
+            match client.get_messages(&channel_id, 50, Some(&first)).await {
+                Ok(mut messages) => {
+                    messages.reverse();
+                    let exhausted = messages.len() < 50;
+                    let _ = tx.send(AppEvent::OlderLoaded {
+                        channel_id,
+                        messages,
+                        exhausted,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(AppEvent::SendFailed(e.to_string()));
+                    let _ = tx.send(AppEvent::OlderLoaded {
+                        channel_id,
+                        messages: Vec::new(),
+                        exhausted: false,
+                    });
+                }
+            }
+        });
+    }
+
+    /// `"@me"` is the pseudo-server holding direct messages.
     pub fn select_guild(&mut self, guild_id: String) {
         self.selected_guild = Some(guild_id.clone());
-        if self.channels_by_guild.contains_key(&guild_id) {
+        let is_dm_list = guild_id == "@me";
+        if !is_dm_list && self.channels_by_guild.contains_key(&guild_id) {
             return;
         }
         let rest = self.rest.clone();
         let tx = self.event_tx.clone();
         self.rt.spawn(async move {
             let client = rest.lock().await;
-            match client.get_channels(&guild_id).await {
+            let result = if is_dm_list {
+                client.get_dm_channels().await
+            } else {
+                client.get_channels(&guild_id).await
+            };
+            match result {
                 Ok(channels) => {
                     let _ = tx.send(AppEvent::ChannelsLoaded { guild_id, channels });
                 }
@@ -656,7 +733,7 @@ impl DiscordApp {
         let tx = self.event_tx.clone();
         self.rt.spawn(async move {
             let client = rest.lock().await;
-            match client.get_messages(&channel_id, 50).await {
+            match client.get_messages(&channel_id, 50, None).await {
                 Ok(mut messages) => {
                     messages.reverse(); // Discord returns newest-first; show oldest-first
                     let _ = tx.send(AppEvent::MessagesLoaded {

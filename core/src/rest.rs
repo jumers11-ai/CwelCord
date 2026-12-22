@@ -188,16 +188,31 @@ impl RestClient {
         parse_json(resp, "get_channels").await
     }
 
-    pub async fn get_messages(&self, channel_id: &str, limit: u32) -> Result<Vec<Message>, Error> {
+    /// Open direct-message and group-DM channels.
+    pub async fn get_dm_channels(&self) -> Result<Vec<Channel>, Error> {
         self.require_token()?;
         let resp = self
             .http
-            .get(format!(
-                "{API_BASE}/channels/{channel_id}/messages?limit={limit}"
-            ))
+            .get(format!("{API_BASE}/users/@me/channels"))
             .headers(self.headers())
             .send()
             .await?;
+        parse_json(resp, "get_dm_channels").await
+    }
+
+    /// Newest-first page of messages; `before` pages back in time.
+    pub async fn get_messages(
+        &self,
+        channel_id: &str,
+        limit: u32,
+        before: Option<&str>,
+    ) -> Result<Vec<Message>, Error> {
+        self.require_token()?;
+        let mut url = format!("{API_BASE}/channels/{channel_id}/messages?limit={limit}");
+        if let Some(b) = before.filter(|b| b.chars().all(|c| c.is_ascii_digit())) {
+            url.push_str(&format!("&before={b}"));
+        }
+        let resp = self.http.get(url).headers(self.headers()).send().await?;
         parse_json(resp, "get_messages").await
     }
 
