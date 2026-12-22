@@ -103,8 +103,13 @@ pub async fn connect_and_run(
     });
     write.send(WsMessage::Text(identify.to_string())).await?;
 
-    let mut heartbeat_timer = tokio::time::interval(Duration::from_millis(heartbeat_interval));
-    heartbeat_timer.tick().await; // first tick fires immediately; we just identified
+    // First heartbeat ~2 s after Identify (the spec allows any point within
+    // the first interval) so the ping appears right away; then regular ones.
+    let mut heartbeat_timer = tokio::time::interval_at(
+        tokio::time::Instant::now()
+            + Duration::from_secs(2).min(Duration::from_millis(heartbeat_interval)),
+        Duration::from_millis(heartbeat_interval),
+    );
     let mut last_seq: Option<i64> = None;
     let mut hb_sent_at: Option<std::time::Instant> = None;
 

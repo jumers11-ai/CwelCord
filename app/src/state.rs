@@ -65,6 +65,8 @@ pub enum AppEvent {
         bytes: Option<Vec<u8>>,
     },
     GuildsLoaded(Vec<Guild>),
+    GuildsFailed(String),
+    GatewayError(String),
     ChannelsLoaded {
         guild_id: String,
         channels: Vec<Channel>,
@@ -116,6 +118,10 @@ pub struct DiscordApp {
     pub status: String,
     pub call: Option<CallState>,
     pub toast: Option<(String, std::time::Instant)>,
+    pub guilds_loading: bool,
+    /// Why the server list could not be loaded (shown until a retry works).
+    pub guilds_error: Option<String>,
+    pub gateway_error: Option<String>,
     /// Who is typing, per channel: (user id, when we heard it).
     pub typing: HashMap<String, Vec<(String, std::time::Instant)>>,
 
@@ -162,6 +168,9 @@ impl DiscordApp {
             status: "online".into(),
             call: None,
             toast: None,
+            guilds_loading: false,
+            guilds_error: None,
+            gateway_error: None,
             typing: HashMap::new(),
             rt,
             rest: Arc::new(Mutex::new(RestClient::new())),
@@ -220,6 +229,9 @@ impl DiscordApp {
         self.images.clear();
         self.compose_input.clear();
         self.unread.clear();
+        self.guilds_loading = false;
+        self.guilds_error = None;
+        self.gateway_error = None;
         self.typing.clear();
         self.reply_to = None;
         self.editing = None;
@@ -309,7 +321,18 @@ impl DiscordApp {
             AppEvent::MeLoaded(user) => {
                 self.me = Some(user);
             }
+            AppEvent::GuildsFailed(msg) => {
+                self.guilds_loading = false;
+                self.guilds_error = Some(msg);
+            }
+            AppEvent::GatewayError(msg) => {
+                self.gateway_online = false;
+                self.ping_ms = None;
+                self.gateway_error = Some(msg);
+            }
             AppEvent::GuildsLoaded(guilds) => {
+                self.guilds_loading = false;
+                self.guilds_error = None;
                 for g in guilds {
                     match self.guilds.iter_mut().find(|x| x.id == g.id) {
                         Some(existing) => *existing = g,
@@ -422,6 +445,7 @@ impl DiscordApp {
             }
             AppEvent::Gateway(GatewayEvent::Ready { guilds, .. }) => {
                 self.gateway_online = true;
+                self.gateway_error = None;
                 for g in guilds {
                     if !self.guilds.iter().any(|x| x.id == g.id) {
                         self.guilds.push(g);
@@ -579,7 +603,9 @@ impl DiscordApp {
         });
     }
 
-    fn load_guilds(&self) {
+    pub fn load_guilds(&mut self) {
+        self.guilds_loading = true;
+        self.guilds_error = None;
         let rest = self.rest.clone();
         let tx = self.event_tx.clone();
         self.rt.spawn(async move {
@@ -589,7 +615,7 @@ impl DiscordApp {
                     let _ = tx.send(AppEvent::GuildsLoaded(guilds));
                 }
                 Err(e) => {
-                    let _ = tx.send(AppEvent::SendFailed(e.to_string()));
+                    let _ = tx.send(AppEvent::GuildsFailed(e.to_string()));
                 }
             }
         });
@@ -746,6 +772,7 @@ impl DiscordApp {
                 let started = std::time::Instant::now();
                 if let Err(e) = discord_core::gateway::connect_and_run(token.clone(), gw_tx).await {
                     log_gateway_error(&e);
+                    let _ = tx.send(AppEvent::GatewayError(e.to_string()));
                 }
                 forward.abort();
                 // A session that lived a while means the network was fine:

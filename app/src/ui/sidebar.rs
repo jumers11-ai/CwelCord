@@ -96,7 +96,28 @@ pub fn show(app: &mut DiscordApp, ctx: &Context) {
         let Some(guild_id) = app.selected_guild.clone() else {
             ui.add_space(40.0);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new("Wybierz serwer").color(theme::TEXT_WEAK));
+                if app.guilds_loading {
+                    ui.spinner();
+                    ui.label(RichText::new("Ładowanie serwerów…").color(theme::TEXT_WEAK));
+                } else if let Some(err) = app.guilds_error.clone() {
+                    ui.colored_label(theme::DANGER, err);
+                    ui.add_space(8.0);
+                    if theme::primary_button(ui, "Spróbuj ponownie").clicked() {
+                        app.load_guilds();
+                    }
+                } else if app.guilds.is_empty() {
+                    ui.label(RichText::new("Brak serwerów").color(theme::TEXT_WEAK));
+                } else {
+                    ui.label(RichText::new("Wybierz serwer").color(theme::TEXT_WEAK));
+                }
+                if let Some(err) = &app.gateway_error {
+                    ui.add_space(12.0);
+                    ui.label(
+                        RichText::new(format!("Połączenie na żywo: {err}"))
+                            .small()
+                            .color(theme::TEXT_WEAK),
+                    );
+                }
             });
             return;
         };
