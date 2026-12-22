@@ -55,6 +55,9 @@ pub fn show(app: &mut DiscordApp, ctx: &Context) {
                 .inner_margin(egui::Margin::symmetric(10.0, 8.0)),
         )
         .show(ctx, |ui| {
+            if let Some(text) = app.typing_text(&channel_id) {
+                ui.label(RichText::new(text).small().color(theme::TEXT_WEAK));
+            }
             let banner = if app.editing.is_some() {
                 Some("Edytujesz wiadomość".to_string())
             } else {

@@ -1,4 +1,4 @@
-# CwelCord (MVP)
+# CwelCord
 
 [![CI](https://github.com/jumers11-ai/CwelCord/actions/workflows/ci.yml/badge.svg)](https://github.com/jumers11-ai/CwelCord/actions/workflows/ci.yml)
 
@@ -110,23 +110,28 @@ API `eframe`/`android-activity` zmienia się między wersjami, więc jeśli
 sprawdź aktualny szablon na stronie `eframe` dla Androida i dopasuj sygnaturę
 — logika w `state.rs`/`ui/` zostaje bez zmian, to kwestia samego entry pointu.
 
-## Czego brakuje do pełnoprawnego klienta (świadome uproszczenia MVP)
+## Funkcje
 
-- **Resume Gatewaya** po zerwaniu połączenia (op 6) — teraz po rozłączeniu
-  trzeba połączyć się od nowa (nowa sesja).
-- Kompresja payloadów Gatewaya (zlib-stream) — nieistotna przy małym ruchu,
-  ale oficjalny klient jej używa.
-- Więcej typów zdarzeń: edycje/usunięcia wiadomości, reakcje, DM-y, statusy
-  "pisze...", obecność innych userów.
-- Paginacja historii wiadomości (teraz pobierane jest tylko ostatnie 50).
-- Renderowanie Discordowego markdownu, emoji, załączników/obrazków — teraz
-  czat pokazuje czysty tekst.
-- Awatary (teraz w pasku serwerów jest tylko inicjał nazwy).
-- Trwałe przechowywanie tokenu (np. Android Keystore), żeby nie trzeba było
-  logować się od nowa za każdym uruchomieniem.
-- Lepsza obsługa błędów sieci (retry z backoffem zamiast zakończenia pętli).
-- Powiadomienia push, gdy appka jest w tle.
+- Logowanie (e-mail/telefon + hasło, TOTP), token zapamiętany w prywatnej
+  pamięci appki; wylogowanie.
+- Lista serwerów i kanałów tekstowych, osobny ekran czatu, plakietki
+  nieprzeczytanych (liczone od startu sesji), awatary i ikony z CDN Discorda.
+- Wiadomości na żywo (Gateway z automatycznym ponownym łączeniem), markdown
+  Discorda, załączniki-obrazki, odpowiadanie, edycja, usuwanie, reakcje,
+  „ktoś pisze…”.
+- Ping Gatewaya (pomiar z heartbeatów) i status użytkownika.
+- **Ekran rozmowy głosowej/wideo to tylko makieta** — bez dźwięku i obrazu.
 
-To są jawne TODO, nie ukryte luki — projekt jest pomyślany jako solidny
-szkielet (REST + Gateway + UI), który się kompiluje i działa, a nie gotowy
-1:1 zamiennik oficjalnej appki.
+Jeśli Discord odpowie kodem 40002, konto wymaga weryfikacji w oficjalnej
+aplikacji; klient tego nie obchodzi.
+
+## Czego brakuje
+
+- Prawdziwe rozmowy głosowe i wideo (osobna brama głosowa, UDP, Opus,
+  szyfrowanie DAVE, kamera/mikrofon na Androidzie) — to największy kawałek
+  pracy i nie wiadomo, czy da się go zrobić bez oficjalnego wsparcia.
+- Resume Gatewaya (op 6), lista członków kanału, DM-y i znajomi, wysyłanie
+  plików, paginacja historii, spoilery i własne emoji jako obrazki.
+- Token jest w zwykłym pliku w prywatnej pamięci appki, nie w Android
+  Keystore.
+- Powiadomienia push w tle.

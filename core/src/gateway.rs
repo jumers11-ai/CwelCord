@@ -47,6 +47,10 @@ pub enum GatewayEvent {
         emoji: Emoji,
         added: bool,
     },
+    Typing {
+        channel_id: String,
+        user_id: String,
+    },
     /// Round-trip time of the last heartbeat, in milliseconds.
     Latency(u64),
     GuildCreate(Guild),
@@ -166,6 +170,16 @@ fn handle_dispatch(val: &Value, tx: &mpsc::UnboundedSender<GatewayEvent>) {
         "MESSAGE_CREATE" => {
             if let Ok(m) = serde_json::from_value::<Message>(d.clone()) {
                 let _ = tx.send(GatewayEvent::MessageCreate(m));
+            }
+        }
+        "TYPING_START" => {
+            if let (Some(channel_id), Some(user_id)) =
+                (d["channel_id"].as_str(), d["user_id"].as_str())
+            {
+                let _ = tx.send(GatewayEvent::Typing {
+                    channel_id: channel_id.into(),
+                    user_id: user_id.into(),
+                });
             }
         }
         "MESSAGE_UPDATE" => {

@@ -116,6 +116,8 @@ pub struct DiscordApp {
     pub status: String,
     pub call: Option<CallState>,
     pub toast: Option<(String, std::time::Instant)>,
+    /// Who is typing, per channel: (user id, when we heard it).
+    pub typing: HashMap<String, Vec<(String, std::time::Instant)>>,
 
     // Plumbing.
     pub(crate) rt: Arc<Runtime>,
@@ -160,6 +162,7 @@ impl DiscordApp {
             status: "online".into(),
             call: None,
             toast: None,
+            typing: HashMap::new(),
             rt,
             rest: Arc::new(Mutex::new(RestClient::new())),
             event_tx,
@@ -217,6 +220,7 @@ impl DiscordApp {
         self.images.clear();
         self.compose_input.clear();
         self.unread.clear();
+        self.typing.clear();
         self.reply_to = None;
         self.editing = None;
         self.call = None;
@@ -322,7 +326,21 @@ impl DiscordApp {
             } => {
                 self.messages_by_channel.insert(channel_id, messages);
             }
+            AppEvent::Gateway(GatewayEvent::Typing {
+                channel_id,
+                user_id,
+            }) => {
+                if self.me.as_ref().is_some_and(|u| u.id == user_id) {
+                    return;
+                }
+                let list = self.typing.entry(channel_id).or_default();
+                list.retain(|(id, _)| *id != user_id);
+                list.push((user_id, std::time::Instant::now()));
+            }
             AppEvent::Gateway(GatewayEvent::MessageCreate(m)) => {
+                if let Some(list) = self.typing.get_mut(&m.channel_id) {
+                    list.retain(|(id, _)| *id != m.author.id);
+                }
                 let my_id = self.me.as_ref().map(|u| u.id.clone());
                 let viewing = self.view == MainView::Chat
                     && self.selected_channel.as_deref() == Some(m.channel_id.as_str());
@@ -434,6 +452,35 @@ impl DiscordApp {
             .get_mut(channel_id)?
             .iter_mut()
             .find(|m| m.id == id)
+    }
+
+    /// "Kasia pisze…" text for a channel, or `None` if nobody is typing.
+    pub fn typing_text(&self, channel_id: &str) -> Option<String> {
+        let now = std::time::Instant::now();
+        let ids: Vec<&str> = self
+            .typing
+            .get(channel_id)?
+            .iter()
+            .filter(|(_, at)| now.duration_since(*at) < Duration::from_secs(8))
+            .map(|(id, _)| id.as_str())
+            .collect();
+        if ids.is_empty() {
+            return None;
+        }
+        let name = |id: &str| -> String {
+            self.messages_by_channel
+                .get(channel_id)
+                .into_iter()
+                .flatten()
+                .find(|m| m.author.id == id)
+                .map(|m| m.author.display_name().to_string())
+                .unwrap_or_else(|| "Ktoś".into())
+        };
+        Some(match ids.as_slice() {
+            [one] => format!("{} pisze…", name(one)),
+            [a, b] => format!("{} i {} piszą…", name(a), name(b)),
+            _ => "Kilka osób pisze…".to_string(),
+        })
     }
 
     /// Unread totals for a server: (messages, mentions).

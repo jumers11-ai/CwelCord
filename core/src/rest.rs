@@ -220,8 +220,13 @@ impl RestClient {
             .send()
             .await?;
         if !resp.status().is_success() {
+            let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
-            return Err(Error::Unexpected(format!("send_message failed: {text}")));
+            return Err(Error::Unexpected(describe_failure(
+                "send_message",
+                status,
+                &text,
+            )));
         }
         Ok(resp.json().await?)
     }
@@ -232,8 +237,9 @@ impl RestClient {
         if resp.status().is_success() {
             return Ok(());
         }
+        let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
-        Err(Error::Unexpected(format!("{what} failed: {text}")))
+        Err(Error::Unexpected(describe_failure(what, status, &text)))
     }
 
     pub async fn edit_message(
@@ -304,6 +310,33 @@ impl RestClient {
     }
 }
 
+/// Human-readable (Polish) description of a failed API call. Recognises the
+/// common account-level refusals instead of dumping raw JSON.
+pub fn describe_failure(what: &str, status: reqwest::StatusCode, body: &str) -> String {
+    let json: Option<serde_json::Value> = serde_json::from_str(body).ok();
+    let code = json.as_ref().and_then(|j| j["code"].as_i64());
+    let message = json
+        .as_ref()
+        .and_then(|j| j["message"].as_str())
+        .map(str::to_string);
+    match (code, status.as_u16()) {
+        (Some(40002), _) => "Discord wymaga weryfikacji konta (kod 40002). Zweryfikuj konto \
+             e-mailem lub telefonem w oficjalnej aplikacji i spróbuj ponownie."
+            .to_string(),
+        (Some(40001), _) => "Konto jest zablokowane przez Discord (kod 40001).".to_string(),
+        (_, 429) => "Za dużo zapytań do Discorda — odczekaj chwilę.".to_string(),
+        (_, 401) => "Sesja nieważna — zaloguj się ponownie.".to_string(),
+        (_, 403) => format!(
+            "{what}: brak uprawnień ({})",
+            message.unwrap_or_else(|| "403".into())
+        ),
+        _ => {
+            let detail = message.unwrap_or_else(|| body.chars().take(120).collect());
+            format!("{what}: HTTP {} {detail}", status.as_u16())
+        }
+    }
+}
+
 /// Reads a JSON body, turning HTTP errors into messages that include the
 /// status and the start of Discord's reply (so the UI can show them).
 async fn parse_json<T: serde::de::DeserializeOwned>(
@@ -313,10 +346,7 @@ async fn parse_json<T: serde::de::DeserializeOwned>(
     let status = resp.status();
     let text = resp.text().await?;
     if !status.is_success() {
-        let snippet: String = text.chars().take(160).collect();
-        return Err(Error::Unexpected(format!(
-            "{what}: HTTP {status} {snippet}"
-        )));
+        return Err(Error::Unexpected(describe_failure(what, status, &text)));
     }
     serde_json::from_str(&text)
         .map_err(|e| Error::Unexpected(format!("{what}: nieczytelna odpowiedź ({e})")))
@@ -383,5 +413,28 @@ mod tests {
         assert!(!is_discord_cdn("https://evil.com/cdn.discordapp.com/a.png"));
         assert!(!is_discord_cdn("https://cdn.discordapp.com.evil.com/a.png"));
         assert!(!is_discord_cdn("https://cdn.discordapp.com@evil.com/a.png"));
+    }
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::describe_failure;
+    use reqwest::StatusCode;
+
+    #[test]
+    fn verification_required_is_explained() {
+        let msg = describe_failure(
+            "get_guilds",
+            StatusCode::FORBIDDEN,
+            r#"{"message": "Musisz zweryfikowa\u0107 swoje konto", "code": 40002}"#,
+        );
+        assert!(msg.contains("weryfikacji konta"));
+        assert!(!msg.contains('{'));
+    }
+
+    #[test]
+    fn rate_limit_is_explained() {
+        let msg = describe_failure("x", StatusCode::TOO_MANY_REQUESTS, "{}");
+        assert!(msg.contains("Za dużo"));
     }
 }
