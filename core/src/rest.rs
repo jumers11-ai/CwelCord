@@ -160,6 +160,9 @@ impl RestClient {
             .headers(self.headers())
             .send()
             .await?;
+        if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(Error::InvalidCredentials);
+        }
         Ok(resp.json().await?)
     }
 

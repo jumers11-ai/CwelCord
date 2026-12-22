@@ -43,6 +43,7 @@ fn android_main(app: android_activity::AndroidApp) {
     // eframe 0.29 has no `android_app` field; the AndroidApp handle has to be
     // given to winit through the event-loop-builder hook instead.
     use winit::platform::android::EventLoopBuilderExtAndroid;
+    let data_dir = app.internal_data_path();
     let options = eframe::NativeOptions {
         event_loop_builder: Some(Box::new(move |builder| {
             builder.with_android_app(app);
@@ -53,7 +54,7 @@ fn android_main(app: android_activity::AndroidApp) {
     if let Err(e) = eframe::run_native(
         "Discord Rust Client",
         options,
-        Box::new(|cc| Ok(Box::new(DiscordApp::new(cc)))),
+        Box::new(move |cc| Ok(Box::new(DiscordApp::new(cc, data_dir)))),
     ) {
         log::error!("eframe::run_native failed: {e}");
     }

@@ -5,7 +5,9 @@
 
 use discord_core::{Channel, GatewayEvent, Guild, Message, RestClient, User};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use tokio::sync::Mutex;
@@ -27,6 +29,8 @@ pub enum AppEvent {
     },
     LoginFailed(String),
     MeLoaded(User),
+    /// The saved token was rejected by Discord (expired / revoked).
+    SessionInvalid,
     GuildsLoaded(Vec<Guild>),
     ChannelsLoaded {
         guild_id: String,
@@ -64,13 +68,15 @@ pub struct DiscordApp {
     pub(crate) event_tx: mpsc::UnboundedSender<AppEvent>,
     pub(crate) event_rx: mpsc::UnboundedReceiver<AppEvent>,
     pub(crate) gateway_started: bool,
+    /// Private app storage dir where the login token is kept between runs.
+    pub(crate) data_dir: Option<PathBuf>,
 }
 
 impl DiscordApp {
-    pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(_cc: &eframe::CreationContext<'_>, data_dir: Option<PathBuf>) -> Self {
         let rt = Arc::new(Runtime::new().expect("failed to start async runtime"));
         let (event_tx, event_rx) = mpsc::unbounded_channel();
-        Self {
+        let mut app = Self {
             screen: Screen::Login,
             login_input: String::new(),
             password_input: String::new(),
@@ -88,7 +94,46 @@ impl DiscordApp {
             event_tx,
             event_rx,
             gateway_started: false,
+            data_dir,
+        };
+        app.restore_session();
+        app
+    }
+
+    fn token_path(&self) -> Option<PathBuf> {
+        self.data_dir.as_ref().map(|d| d.join("token"))
+    }
+
+    fn save_token(&self, token: &str) {
+        if let Some(path) = self.token_path() {
+            let _ = std::fs::write(path, token);
         }
+    }
+
+    fn forget_token(&self) {
+        if let Some(path) = self.token_path() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// If a token was saved by a previous run, skip the login screen and
+    /// validate it by loading the profile (a 401 sends us back to login).
+    fn restore_session(&mut self) {
+        let Some(path) = self.token_path() else {
+            return;
+        };
+        let Ok(token) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let token = token.trim().to_string();
+        if token.is_empty() {
+            return;
+        }
+        self.rest = Arc::new(Mutex::new(RestClient::with_token(token.clone())));
+        self.screen = Screen::Main;
+        self.load_me();
+        self.load_guilds();
+        self.start_gateway(token);
     }
 
     /// Drains whatever background-task results have arrived since the last
@@ -102,6 +147,7 @@ impl DiscordApp {
     fn apply_event(&mut self, event: AppEvent) {
         match event {
             AppEvent::LoginOk { token } => {
+                self.save_token(&token);
                 self.login_error = None;
                 self.screen = Screen::Main;
                 self.load_me();
@@ -113,6 +159,12 @@ impl DiscordApp {
             }
             AppEvent::LoginFailed(msg) => {
                 self.login_error = Some(msg);
+            }
+            AppEvent::SessionInvalid => {
+                self.forget_token();
+                self.rest = Arc::new(Mutex::new(RestClient::new()));
+                self.screen = Screen::Login;
+                self.login_error = Some("Sesja wygasła, zaloguj się ponownie".into());
             }
             AppEvent::MeLoaded(user) => {
                 self.me = Some(user);
@@ -195,8 +247,14 @@ impl DiscordApp {
         let tx = self.event_tx.clone();
         self.rt.spawn(async move {
             let client = rest.lock().await;
-            if let Ok(user) = client.get_me().await {
-                let _ = tx.send(AppEvent::MeLoaded(user));
+            match client.get_me().await {
+                Ok(user) => {
+                    let _ = tx.send(AppEvent::MeLoaded(user));
+                }
+                Err(discord_core::Error::InvalidCredentials) => {
+                    let _ = tx.send(AppEvent::SessionInvalid);
+                }
+                Err(_) => {}
             }
         });
     }
@@ -274,16 +332,28 @@ impl DiscordApp {
         self.gateway_started = true;
         let tx = self.event_tx.clone();
         self.rt.spawn(async move {
-            let (gw_tx, mut gw_rx) = mpsc::unbounded_channel();
-            let forward = tokio::spawn(async move {
-                while let Some(ev) = gw_rx.recv().await {
-                    let _ = tx.send(AppEvent::Gateway(ev));
+            let mut backoff = Duration::from_secs(2);
+            loop {
+                let (gw_tx, mut gw_rx) = mpsc::unbounded_channel();
+                let fwd_tx = tx.clone();
+                let forward = tokio::spawn(async move {
+                    while let Some(ev) = gw_rx.recv().await {
+                        let _ = fwd_tx.send(AppEvent::Gateway(ev));
+                    }
+                });
+                let started = std::time::Instant::now();
+                if let Err(e) = discord_core::gateway::connect_and_run(token.clone(), gw_tx).await {
+                    log_gateway_error(&e);
                 }
-            });
-            if let Err(e) = discord_core::gateway::connect_and_run(token, gw_tx).await {
-                log_gateway_error(&e);
+                forward.abort();
+                // A session that lived a while means the network was fine:
+                // retry quickly. Rapid failures back off up to 60s.
+                if started.elapsed() > Duration::from_secs(60) {
+                    backoff = Duration::from_secs(2);
+                }
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_secs(60));
             }
-            forward.abort();
         });
     }
 }
