@@ -1,0 +1,216 @@
+//! Thin wrapper over Discord's HTTP API.
+//!
+//! This talks to the same undocumented `discord.com/api/v9` endpoints the
+//! official client uses, with a user account's own login/password rather than
+//! a bot token. That is explicitly against Discord's Terms of Service for
+//! "unofficial clients" and can get flagged by their anti-automation systems
+//! (up to and including a captcha challenge or an account action). This crate
+//! does not attempt to get around a captcha — if Discord asks for one, we
+//! surface `Error::CaptchaRequired` and stop, rather than trying to solve it.
+
+use crate::error::Error;
+use crate::models::{Channel, Guild, Message, User};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, USER_AGENT};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+const API_BASE: &str = "https://discord.com/api/v9";
+
+/// A minimal "super properties" blob. The real client sends a much richer one
+/// (full OS version, build number, etc.); Discord uses it partly for
+/// telemetry and partly as an anti-automation signal, so a sparse one like
+/// this makes a login more likely to be challenged. There's no way around
+/// that short of mimicking the official client closely, which is out of
+/// scope here.
+fn super_properties_header() -> HeaderValue {
+    let props = json!({
+        "os": "Linux",
+        "browser": "Discord Client",
+        "release_channel": "stable",
+        "client_version": "1.0.0",
+        "os_version": "",
+        "os_arch": "x86_64",
+        "system_locale": "en-US",
+        "client_build_number": 0,
+    });
+    let encoded = STANDARD.encode(props.to_string());
+    HeaderValue::from_str(&encoded).expect("base64 is always valid header value")
+}
+
+#[derive(Deserialize, Default)]
+struct LoginResponse {
+    token: Option<String>,
+    mfa: Option<bool>,
+    ticket: Option<String>,
+    captcha_key: Option<Value>,
+}
+
+pub struct RestClient {
+    http: reqwest::Client,
+    pub token: Option<String>,
+}
+
+impl Default for RestClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RestClient {
+    pub fn new() -> Self {
+        Self {
+            http: reqwest::Client::new(),
+            token: None,
+        }
+    }
+
+    /// Build a `RestClient` that is already authenticated with a token you
+    /// obtained earlier (e.g. one you saved from a previous login), skipping
+    /// the login step entirely.
+    pub fn with_token(token: impl Into<String>) -> Self {
+        Self {
+            http: reqwest::Client::new(),
+            token: Some(token.into()),
+        }
+    }
+
+    fn headers(&self) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert("X-Super-Properties", super_properties_header());
+        h.insert(
+            USER_AGENT,
+            HeaderValue::from_static(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) DiscordRustClient/0.1",
+            ),
+        );
+        if let Some(t) = &self.token {
+            if let Ok(v) = HeaderValue::from_str(t) {
+                h.insert(AUTHORIZATION, v);
+            }
+        }
+        h
+    }
+
+    /// Step one of login: email/phone + password. On success, stores and
+    /// returns the account token. If the account has TOTP MFA turned on,
+    /// returns `Error::MfaRequired { ticket }` — call `submit_mfa` next with
+    /// that ticket and the 6-digit code from the person's authenticator app.
+    pub async fn login(&mut self, login: &str, password: &str) -> Result<String, Error> {
+        let resp = self
+            .http
+            .post(format!("{API_BASE}/auth/login"))
+            .headers(self.headers())
+            .json(&json!({ "login": login, "password": password, "undelete": false }))
+            .send()
+            .await?;
+
+        let status = resp.status();
+        let body: LoginResponse = resp.json().await.unwrap_or_default();
+
+        if body.captcha_key.is_some() {
+            return Err(Error::CaptchaRequired);
+        }
+        if body.mfa.unwrap_or(false) {
+            let ticket = body.ticket.ok_or_else(|| {
+                Error::Unexpected("MFA required but no ticket in response".into())
+            })?;
+            return Err(Error::MfaRequired { ticket });
+        }
+        if !status.is_success() {
+            return Err(Error::InvalidCredentials);
+        }
+        let token = body.token.ok_or(Error::InvalidCredentials)?;
+        self.token = Some(token.clone());
+        Ok(token)
+    }
+
+    /// Step two of login when `login` returned `Error::MfaRequired`.
+    pub async fn submit_mfa(&mut self, ticket: &str, code: &str) -> Result<String, Error> {
+        let resp = self
+            .http
+            .post(format!("{API_BASE}/auth/mfa/totp"))
+            .headers(self.headers())
+            .json(&json!({ "code": code, "ticket": ticket }))
+            .send()
+            .await?;
+
+        let status = resp.status();
+        let body: LoginResponse = resp.json().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(Error::InvalidMfaCode);
+        }
+        let token = body.token.ok_or(Error::InvalidMfaCode)?;
+        self.token = Some(token.clone());
+        Ok(token)
+    }
+
+    fn require_token(&self) -> Result<(), Error> {
+        if self.token.is_none() {
+            return Err(Error::NotAuthenticated);
+        }
+        Ok(())
+    }
+
+    pub async fn get_me(&self) -> Result<User, Error> {
+        self.require_token()?;
+        let resp = self
+            .http
+            .get(format!("{API_BASE}/users/@me"))
+            .headers(self.headers())
+            .send()
+            .await?;
+        Ok(resp.json().await?)
+    }
+
+    pub async fn get_guilds(&self) -> Result<Vec<Guild>, Error> {
+        self.require_token()?;
+        let resp = self
+            .http
+            .get(format!("{API_BASE}/users/@me/guilds"))
+            .headers(self.headers())
+            .send()
+            .await?;
+        Ok(resp.json().await?)
+    }
+
+    pub async fn get_channels(&self, guild_id: &str) -> Result<Vec<Channel>, Error> {
+        self.require_token()?;
+        let resp = self
+            .http
+            .get(format!("{API_BASE}/guilds/{guild_id}/channels"))
+            .headers(self.headers())
+            .send()
+            .await?;
+        Ok(resp.json().await?)
+    }
+
+    pub async fn get_messages(&self, channel_id: &str, limit: u32) -> Result<Vec<Message>, Error> {
+        self.require_token()?;
+        let resp = self
+            .http
+            .get(format!(
+                "{API_BASE}/channels/{channel_id}/messages?limit={limit}"
+            ))
+            .headers(self.headers())
+            .send()
+            .await?;
+        Ok(resp.json().await?)
+    }
+
+    pub async fn send_message(&self, channel_id: &str, content: &str) -> Result<Message, Error> {
+        self.require_token()?;
+        let resp = self
+            .http
+            .post(format!("{API_BASE}/channels/{channel_id}/messages"))
+            .headers(self.headers())
+            .json(&json!({ "content": content }))
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(Error::Unexpected(format!("send_message failed: {text}")));
+        }
+        Ok(resp.json().await?)
+    }
+}
