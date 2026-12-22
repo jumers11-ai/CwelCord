@@ -62,5 +62,9 @@ jobs:
           # cargo-apk's output directory is relative to wherever `cargo apk`
           # resolves the workspace target dir; glob broadly so this doesn't
           # silently upload nothing if that resolves differently than expected.
-          path: "**/apk/*.apk"
-          if-no-files-found: warn
+          # Only the final signed APK; skip cargo-apk's intermediate
+          # `*-unaligned.apk`.
+          path: |
+            **/apk/*.apk
+            !**/apk/*-unaligned.apk
+          if-no-files-found: error
