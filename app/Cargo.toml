@@ -3,19 +3,11 @@ name = "dc_app"
 version.workspace = true
 edition.workspace = true
 
-# A normal rlib+cdylib so the same crate can produce a desktop binary (via
-# src/main.rs, for testing here) and, on Android, the cdylib cargo-apk needs
-# to find the `android_main` entry point.
+# Android-only: a cdylib is what `cargo-apk` packages into the APK. No
+# desktop binary — this project ships as a mobile app only.
 [lib]
 name = "dc_app"
 crate-type = ["cdylib", "rlib"]
-
-[[bin]]
-name = "dc_app_desktop"
-path = "src/main.rs"
-# The desktop binary only makes sense on a desktop target; Android builds go
-# through the cdylib above instead.
-required-features = []
 
 [dependencies]
 discord_core = { path = "../core" }

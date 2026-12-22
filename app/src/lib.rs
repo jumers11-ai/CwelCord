@@ -1,3 +1,10 @@
+//! Android-only client. There is no desktop build of this crate — the sole
+//! target is the Android `cdylib` that `cargo-apk` packages into an APK.
+//! `android_main` stays behind `#[cfg(target_os = "android")]` purely so
+//! `cargo check`/`cargo test` on a normal host still work for quick
+//! iteration on the shared UI code; it is never meant to run anywhere but
+//! Android.
+
 pub mod state;
 pub mod ui;
 
@@ -24,22 +31,8 @@ impl eframe::App for DiscordApp {
     }
 }
 
-/// Shared entry point used by the desktop binary (`src/main.rs`) below.
-#[cfg(not(target_os = "android"))]
-pub fn run() -> eframe::Result<()> {
-    let options = eframe::NativeOptions::default();
-    eframe::run_native(
-        "Discord Rust Client",
-        options,
-        Box::new(|cc| Ok(Box::new(DiscordApp::new(cc)))),
-    )
-}
-
-/// Android entry point. `cargo-apk` looks for a symbol named `android_main`
-/// in the cdylib built from this crate; see the README for how to build and
-/// package an APK (requires the Android NDK, which this sandbox does not
-/// have, so this path is written to match eframe/android-activity's current
-/// API but has not been build-tested here).
+/// `cargo-apk` looks for a symbol named `android_main` in the cdylib built
+/// from this crate; see the README for how to build and package an APK.
 #[cfg(target_os = "android")]
 #[no_mangle]
 fn android_main(app: android_activity::AndroidApp) {

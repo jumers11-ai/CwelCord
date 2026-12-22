@@ -1,11 +1,12 @@
-# Discord Rust Client (MVP)
+# CwelCord (MVP)
 
 [![CI](https://github.com/jumers11-ai/CwelCord/actions/workflows/ci.yml/badge.svg)](https://github.com/jumers11-ai/CwelCord/actions/workflows/ci.yml)
 
-Niezależny, nieoficjalny klient Discorda na Androida napisany w Ruście, z
-natywnym UI w `egui`/`eframe`. To **nie jest** mod/wstrzyknięcie do oficjalnej
-appki Discorda (jak np. projekt "Revenge") — to osobny program, który sam
-rozmawia z API Discorda.
+Niezależny, nieoficjalny klient Discorda **tylko na Androida** (aplikacja
+mobilna, bez wersji desktopowej), napisany w Ruście z natywnym UI w
+`egui`/`eframe`. To **nie jest** mod/wstrzyknięcie do oficjalnej appki
+Discorda (jak np. projekt "Revenge") — to osobny program, który sam rozmawia
+z API Discorda.
 
 ## ⚠️ Zanim zaczniesz: ryzyko ToS
 
@@ -34,41 +35,35 @@ discord-rust-client/
     src/gateway.rs  WebSocket Gateway (Identify, heartbeat, dispatch)
     src/models.rs   Typy: User, Guild, Channel, Message
     src/error.rs    Typ błędów
-  app/    -- dc_app: UI w egui/eframe, działa na desktopie i (docelowo) Androidzie
+  app/    -- dc_app: UI w egui/eframe, cdylib budowany wyłącznie pod Androida
     src/state.rs    Stan appki + most sync UI <-> async discord_core
     src/ui/         login.rs, sidebar.rs, chat.rs
-    src/lib.rs      run() na desktop, android_main() na Androidzie
-    src/main.rs     binarka desktopowa (do testów)
+    src/lib.rs      android_main() -- jedyny entry point, bez wersji desktopowej
 ```
 
 `discord_core` nie wie nic o UI ani o Androidzie — to zwykła biblioteka
 Rust/Tokio, którą dało się skompilować i przetestować jednostkowo (patrz
-`core/src/models_test.rs`) bez żadnego SDK Androida.
+`core/src/models_test.rs`) bez żadnego SDK Androida. `dc_app` celowo nie ma
+żadnego binarnego entry pointu poza Androidem — `android_main` w
+`src/lib.rs` zostaje za `#[cfg(target_os = "android")]` tylko po to, żeby
+`cargo check -p dc_app` na zwykłym hoście dalej działał przy codziennej
+pracy nad UI; to nie jest tryb do uruchamiania, nigdy nie było (i nie
+będzie) binarki desktopowej w tym repo.
 
 ## Co działa (sprawdzone w tym środowisku)
 
-- `cargo check`/`cargo build`/`cargo test` dla całego workspace przechodzą
-  **na hoście** (Linux x86_64) — włącznie z linkowaniem całej binarki
-  desktopowej.
-- Ekran logowania w `egui` renderuje się poprawnie (zweryfikowane pod Xvfb +
-  zrzut ekranu — patrz rozmowa).
+- `cargo check`/`cargo test` dla `discord_core` i `cargo check -p dc_app`
+  (samo sprawdzenie typów UI na hoście, bez linkowania Androida) przechodzą
+  **na hoście** (Linux x86_64) w tej piaskownicy.
 - Testy jednostkowe parsowania JSON-a (User/Guild/Channel/Message) przechodzą.
+- Realna kompilacja Androida (`cargo apk build` pod NDK) jest weryfikowana
+  przez CI na GitHubie — patrz niżej.
 
-Czego **nie dało się** przetestować w tym środowisku: prawdziwego logowania,
-Gatewaya i pełnego przepływu login → serwery → kanały → wiadomości, bo
-wymagałoby to prawdziwych danych logowania do czyjegoś konta Discord (a tego
-celowo nie robię za nikogo) oraz realnego wyjścia sieciowego do
-`discord.com`/`gateway.discord.gg`, którego ta piaskownica nie ma.
-
-## Budowanie i testowanie na desktopie
-
-```bash
-cd discord-rust-client
-cargo run -p dc_app --bin dc_app_desktop
-```
-
-To najszybszy sposób, żeby bez telefonu/emulatora sprawdzić UI i (jeśli
-zaryzykujesz prawdziwe dane logowania) cały przepływ login → czat.
+Czego **nie dało się** przetestować w tym środowisku (brak Android NDK i
+brak prawdziwego konta Discord do testów): prawdziwego logowania, Gatewaya,
+pełnego przepływu login → serwery → kanały → wiadomości, oraz wizualnego
+sprawdzenia UI (nie ma tu urządzenia/emulatora Android ani przeglądarki do
+podejrzenia ekranu).
 
 ## CI (GitHub Actions)
 
@@ -81,9 +76,13 @@ nic poza nim nie buduje:
   wrzuca jako artefakt builda. To jest pierwsza realna weryfikacja wejścia
   `android_main` w `app/src/lib.rs` — w piaskownicy, w której pisałem ten
   kod, nie było Android NDK, więc ta ścieżka nie była testowana lokalnie.
-  Po pierwszym realnym uruchomieniu musiałem doinstalować w workflow
-  platformę SDK `android-30` (`cargo-apk` jej wymaga, a obraz
-  `ubuntu-latest` jej nie ma domyślnie) — to już jest naprawione.
+  Po pierwszych realnych uruchomieniach poprawiłem tu dwie rzeczy, które
+  wyszły dopiero na żywym CI: brakującą platformę SDK `android-30` (obraz
+  `ubuntu-latest` jej nie ma domyślnie) oraz brakującą cargo-feature
+  `android-native-activity` w `eframe` (bez niej `NativeOptions` nie ma pola
+  `android_app`, więc `android_main` się nie kompilował). Sprawdź aktualny
+  status w zakładce Actions repo — to jedyne realne źródło prawdy o tym, czy
+  APK się buduje.
 
 ## Budowanie APK na Androida
 
