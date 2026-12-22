@@ -174,7 +174,7 @@ impl RestClient {
             .headers(self.headers())
             .send()
             .await?;
-        Ok(resp.json().await?)
+        parse_json(resp, "get_guilds").await
     }
 
     pub async fn get_channels(&self, guild_id: &str) -> Result<Vec<Channel>, Error> {
@@ -185,7 +185,7 @@ impl RestClient {
             .headers(self.headers())
             .send()
             .await?;
-        Ok(resp.json().await?)
+        parse_json(resp, "get_channels").await
     }
 
     pub async fn get_messages(&self, channel_id: &str, limit: u32) -> Result<Vec<Message>, Error> {
@@ -198,7 +198,7 @@ impl RestClient {
             .headers(self.headers())
             .send()
             .await?;
-        Ok(resp.json().await?)
+        parse_json(resp, "get_messages").await
     }
 
     pub async fn send_message(
@@ -302,6 +302,24 @@ impl RestClient {
             .await?;
         self.expect_ok(resp, "set_status").await
     }
+}
+
+/// Reads a JSON body, turning HTTP errors into messages that include the
+/// status and the start of Discord's reply (so the UI can show them).
+async fn parse_json<T: serde::de::DeserializeOwned>(
+    resp: reqwest::Response,
+    what: &str,
+) -> Result<T, Error> {
+    let status = resp.status();
+    let text = resp.text().await?;
+    if !status.is_success() {
+        let snippet: String = text.chars().take(160).collect();
+        return Err(Error::Unexpected(format!(
+            "{what}: HTTP {status} {snippet}"
+        )));
+    }
+    serde_json::from_str(&text)
+        .map_err(|e| Error::Unexpected(format!("{what}: nieczytelna odpowiedź ({e})")))
 }
 
 /// Only Discord's own CDN hosts may be fetched for images, so a crafted

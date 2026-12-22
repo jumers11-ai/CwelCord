@@ -126,6 +126,8 @@ pub struct DiscordApp {
     pub(crate) gateway_task: Option<JoinHandle<()>>,
     pub images: HashMap<String, ImgState>,
     image_slots: Arc<Semaphore>,
+    #[cfg(target_os = "android")]
+    pub(crate) android: Option<android_activity::AndroidApp>,
     /// Private app storage dir where the login token is kept between runs.
     pub(crate) data_dir: Option<PathBuf>,
 }
@@ -166,6 +168,8 @@ impl DiscordApp {
             gateway_task: None,
             images: HashMap::new(),
             image_slots: Arc::new(Semaphore::new(6)),
+            #[cfg(target_os = "android")]
+            android: None,
             data_dir,
         };
         app.restore_session();
@@ -302,7 +306,12 @@ impl DiscordApp {
                 self.me = Some(user);
             }
             AppEvent::GuildsLoaded(guilds) => {
-                self.guilds = guilds;
+                for g in guilds {
+                    match self.guilds.iter_mut().find(|x| x.id == g.id) {
+                        Some(existing) => *existing = g,
+                        None => self.guilds.push(g),
+                    }
+                }
             }
             AppEvent::ChannelsLoaded { guild_id, channels } => {
                 self.channels_by_guild.insert(guild_id, channels);
@@ -393,8 +402,13 @@ impl DiscordApp {
                 self.ping_ms = Some(ms);
                 self.gateway_online = true;
             }
-            AppEvent::Gateway(GatewayEvent::Ready { .. }) => {
+            AppEvent::Gateway(GatewayEvent::Ready { guilds, .. }) => {
                 self.gateway_online = true;
+                for g in guilds {
+                    if !self.guilds.iter().any(|x| x.id == g.id) {
+                        self.guilds.push(g);
+                    }
+                }
             }
             AppEvent::Gateway(GatewayEvent::Disconnected) => {
                 self.gateway_online = false;
@@ -430,6 +444,35 @@ impl DiscordApp {
             .flatten()
             .filter_map(|c| self.unread.get(&c.id))
             .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn set_android(&mut self, app: android_activity::AndroidApp) {
+        self.android = Some(app);
+    }
+
+    /// Height (in egui points) of the system status bar and navigation bar
+    /// that the app window is drawn underneath: (top, bottom).
+    #[cfg(target_os = "android")]
+    pub fn system_insets(&self, pixels_per_point: f32) -> (f32, f32) {
+        let measured = self.android.as_ref().and_then(|app| {
+            let win = app.native_window()?;
+            let r = app.content_rect();
+            let top = r.top.max(0) as f32;
+            let bottom = (win.height() as f32 - r.bottom as f32).max(0.0);
+            Some((top / pixels_per_point, bottom / pixels_per_point))
+        });
+        match measured {
+            Some((t, b)) if t > 1.0 || b > 1.0 => (t, b),
+            // The system didn't report anything: assume a status bar and a
+            // 3-button navigation bar.
+            _ => (30.0, 48.0),
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub fn system_insets(&self, _pixels_per_point: f32) -> (f32, f32) {
+        (0.0, 0.0)
     }
 
     pub fn submit_login(&mut self) {
@@ -494,8 +537,13 @@ impl DiscordApp {
         let tx = self.event_tx.clone();
         self.rt.spawn(async move {
             let client = rest.lock().await;
-            if let Ok(guilds) = client.get_guilds().await {
-                let _ = tx.send(AppEvent::GuildsLoaded(guilds));
+            match client.get_guilds().await {
+                Ok(guilds) => {
+                    let _ = tx.send(AppEvent::GuildsLoaded(guilds));
+                }
+                Err(e) => {
+                    let _ = tx.send(AppEvent::SendFailed(e.to_string()));
+                }
             }
         });
     }
@@ -509,8 +557,13 @@ impl DiscordApp {
         let tx = self.event_tx.clone();
         self.rt.spawn(async move {
             let client = rest.lock().await;
-            if let Ok(channels) = client.get_channels(&guild_id).await {
-                let _ = tx.send(AppEvent::ChannelsLoaded { guild_id, channels });
+            match client.get_channels(&guild_id).await {
+                Ok(channels) => {
+                    let _ = tx.send(AppEvent::ChannelsLoaded { guild_id, channels });
+                }
+                Err(e) => {
+                    let _ = tx.send(AppEvent::SendFailed(e.to_string()));
+                }
             }
         });
     }
@@ -529,12 +582,17 @@ impl DiscordApp {
         let tx = self.event_tx.clone();
         self.rt.spawn(async move {
             let client = rest.lock().await;
-            if let Ok(mut messages) = client.get_messages(&channel_id, 50).await {
-                messages.reverse(); // Discord returns newest-first; show oldest-first
-                let _ = tx.send(AppEvent::MessagesLoaded {
-                    channel_id,
-                    messages,
-                });
+            match client.get_messages(&channel_id, 50).await {
+                Ok(mut messages) => {
+                    messages.reverse(); // Discord returns newest-first; show oldest-first
+                    let _ = tx.send(AppEvent::MessagesLoaded {
+                        channel_id,
+                        messages,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(AppEvent::SendFailed(e.to_string()));
+                }
             }
         });
     }

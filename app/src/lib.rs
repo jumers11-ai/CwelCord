@@ -14,6 +14,25 @@ impl eframe::App for DiscordApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_events();
 
+        // Keep clear of the system bars the window is drawn underneath.
+        let (inset_top, inset_bottom) = self.system_insets(ctx.pixels_per_point());
+        for (id, height, top) in [
+            ("inset_top", inset_top, true),
+            ("inset_bottom", inset_bottom, false),
+        ] {
+            if height > 0.0 {
+                let panel = if top {
+                    egui::TopBottomPanel::top(id)
+                } else {
+                    egui::TopBottomPanel::bottom(id)
+                };
+                panel
+                    .exact_height(height)
+                    .frame(egui::Frame::none().fill(ui::theme::PANEL))
+                    .show(ctx, |_| {});
+            }
+        }
+
         match self.screen {
             Screen::Login | Screen::MfaCode { .. } => {
                 ui::login::show(self, ctx);
@@ -53,6 +72,7 @@ fn android_main(app: android_activity::AndroidApp) {
     // given to winit through the event-loop-builder hook instead.
     use winit::platform::android::EventLoopBuilderExtAndroid;
     let data_dir = app.internal_data_path();
+    let app_handle = app.clone();
     let options = eframe::NativeOptions {
         event_loop_builder: Some(Box::new(move |builder| {
             builder.with_android_app(app);
@@ -63,7 +83,11 @@ fn android_main(app: android_activity::AndroidApp) {
     if let Err(e) = eframe::run_native(
         "Discord Rust Client",
         options,
-        Box::new(move |cc| Ok(Box::new(DiscordApp::new(cc, data_dir)))),
+        Box::new(move |cc| {
+            let mut ui_app = DiscordApp::new(cc, data_dir);
+            ui_app.set_android(app_handle);
+            Ok(Box::new(ui_app))
+        }),
     ) {
         log::error!("eframe::run_native failed: {e}");
     }

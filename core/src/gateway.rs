@@ -24,6 +24,9 @@ pub enum GatewayEvent {
     /// The session is up; carries the session id (useful later for resuming).
     Ready {
         session_id: String,
+        /// Servers the account is in, as sent inside READY (fallback for
+        /// when the REST guild list fails).
+        guilds: Vec<Guild>,
     },
     MessageCreate(Message),
     /// Partial update: only the fields Discord sent are `Some`.
@@ -150,7 +153,15 @@ fn handle_dispatch(val: &Value, tx: &mpsc::UnboundedSender<GatewayEvent>) {
     match t {
         "READY" => {
             let session_id = d["session_id"].as_str().unwrap_or_default().to_string();
-            let _ = tx.send(GatewayEvent::Ready { session_id });
+            let guilds = d["guilds"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|g| serde_json::from_value::<Guild>(g.clone()).ok())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let _ = tx.send(GatewayEvent::Ready { session_id, guilds });
         }
         "MESSAGE_CREATE" => {
             if let Ok(m) = serde_json::from_value::<Message>(d.clone()) {
