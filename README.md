@@ -1,5 +1,7 @@
 # Discord Rust Client (MVP)
 
+[![CI](https://github.com/jumers11-ai/CwelCord/actions/workflows/ci.yml/badge.svg)](https://github.com/jumers11-ai/CwelCord/actions/workflows/ci.yml)
+
 Niezależny, nieoficjalny klient Discorda na Androida napisany w Ruście, z
 natywnym UI w `egui`/`eframe`. To **nie jest** mod/wstrzyknięcie do oficjalnej
 appki Discorda (jak np. projekt "Revenge") — to osobny program, który sam
@@ -67,6 +69,24 @@ cargo run -p dc_app --bin dc_app_desktop
 
 To najszybszy sposób, żeby bez telefonu/emulatora sprawdzić UI i (jeśli
 zaryzykujesz prawdziwe dane logowania) cały przepływ login → czat.
+
+## CI (GitHub Actions)
+
+`.github/workflows/ci.yml` uruchamia się przy każdym pushu/PR do `main` i ma
+dwa zadania:
+
+- **desktop** — `cargo fmt --check`, `cargo clippy -D warnings`,
+  `cargo test -p discord_core` i build binarki desktopowej na `ubuntu-latest`.
+  To dokładnie ten sam zestaw poleceń, który odpaliłem lokalnie przy pisaniu
+  tego kodu, więc powinien przechodzić stabilnie.
+- **android** — instaluje Android NDK (`nttld/setup-ndk`) i `cargo-apk`, po
+  czym robi `cargo apk build` dla `aarch64-linux-android`, a gotowe APK
+  wrzuca jako artefakt builda. To jest pierwsza realna weryfikacja wejścia
+  `android_main` w `app/src/lib.rs` — w piaskownicy, w której pisałem ten
+  kod, nie było Android NDK, więc ta ścieżka nie była testowana lokalnie.
+  Zadanie ma `continue-on-error: true`, więc ewentualna niezgodność wersji
+  `cargo-apk`/`android-activity` nie blokuje reszty CI — zobacz log joba,
+  jeśli coś czerwone.
 
 ## Budowanie APK na Androida
 

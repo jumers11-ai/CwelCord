@@ -33,6 +33,9 @@ log = "0.4"
 # at all on a real device.
 [package.metadata.android]
 package = "com.example.discord_rust_client"
+# Restricted to one ABI so CI only needs to install one Rust/NDK target; drop
+# this (or list more ABIs) once you build real release APKs for other phones.
+build_targets = ["aarch64-linux-android"]
 
 [[package.metadata.android.uses_permission]]
 name = "android.permission.INTERNET"
