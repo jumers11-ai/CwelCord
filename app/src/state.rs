@@ -49,6 +49,7 @@ pub enum Screen {
 }
 
 /// Messages a background task sends back to the UI thread.
+#[allow(clippy::large_enum_variant)]
 pub enum AppEvent {
     LoginOk {
         token: String,

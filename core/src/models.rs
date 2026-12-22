@@ -93,6 +93,99 @@ pub struct Message {
     pub referenced_message: Option<Box<Message>>,
     #[serde(default)]
     pub reactions: Vec<Reaction>,
+    #[serde(default)]
+    pub embeds: Vec<Embed>,
+    #[serde(default)]
+    pub sticker_items: Vec<Sticker>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Default)]
+pub struct EmbedMedia {
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub proxy_url: Option<String>,
+}
+
+impl EmbedMedia {
+    /// Prefer Discord's proxied copy (always on Discord's CDN).
+    pub fn best_url(&self) -> Option<&str> {
+        self.proxy_url.as_deref().or(self.url.as_deref())
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Default)]
+pub struct EmbedField {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Default)]
+pub struct EmbedAuthor {
+    #[serde(default)]
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Default)]
+pub struct EmbedFooter {
+    #[serde(default)]
+    pub text: String,
+}
+
+/// A link preview / rich embed attached to a message.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Default)]
+pub struct Embed {
+    #[serde(rename = "type", default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub color: Option<u32>,
+    #[serde(default)]
+    pub author: Option<EmbedAuthor>,
+    #[serde(default)]
+    pub footer: Option<EmbedFooter>,
+    #[serde(default)]
+    pub image: Option<EmbedMedia>,
+    #[serde(default)]
+    pub thumbnail: Option<EmbedMedia>,
+    #[serde(default)]
+    pub video: Option<EmbedMedia>,
+    #[serde(default)]
+    pub fields: Vec<EmbedField>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Sticker {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    /// 1 = PNG, 2 = APNG, 3 = Lottie, 4 = GIF.
+    #[serde(default)]
+    pub format_type: u8,
+}
+
+impl Sticker {
+    /// Static image URL, or `None` for Lottie stickers (not renderable here).
+    pub fn image_url(&self) -> Option<String> {
+        match self.format_type {
+            1 | 2 => Some(format!(
+                "https://media.discordapp.net/stickers/{}.png?size=160",
+                self.id
+            )),
+            4 => Some(format!(
+                "https://media.discordapp.net/stickers/{}.gif?size=160",
+                self.id
+            )),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Default)]
@@ -153,6 +246,8 @@ pub struct Attachment {
     pub url: String,
     #[serde(default)]
     pub proxy_url: Option<String>,
+    #[serde(default)]
+    pub size: u64,
     #[serde(default)]
     pub content_type: Option<String>,
 }

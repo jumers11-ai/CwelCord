@@ -20,6 +20,7 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::{connect_async, tungstenite::Message as WsMessage};
 
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum GatewayEvent {
     /// The session is up; carries the session id (useful later for resuming).
     Ready {

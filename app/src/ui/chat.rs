@@ -155,26 +155,16 @@ fn show_message(app: &mut DiscordApp, ui: &mut Ui, message: &Message) {
             for block in markdown::parse(&message.content, &message.mentions) {
                 show_block(ui, &block);
             }
-            for attachment in &message.attachments {
-                if attachment.is_image() {
-                    let url = attachment.preview_url();
-                    match app.image(&url) {
-                        Some(bytes) => {
-                            ui.add(
-                                egui::Image::from_bytes(image_uri(&url), bytes)
-                                    .max_size(Vec2::new(420.0, 320.0))
-                                    .rounding(egui::Rounding::same(6.0)),
-                            );
-                        }
-                        None if app.image_failed(&url) => {
-                            ui.hyperlink_to(&attachment.filename, &attachment.url);
-                        }
-                        None => {
-                            ui.label(RichText::new("ładowanie obrazka…").weak());
-                        }
+            show_attachments(app, ui, message);
+            for embed in &message.embeds {
+                show_embed(app, ui, embed);
+            }
+            for sticker in &message.sticker_items {
+                match sticker.image_url() {
+                    Some(url) => show_image(app, ui, &url, &url, 140.0, 140.0),
+                    None => {
+                        ui.label(RichText::new(format!("[naklejka: {}]", sticker.name)).weak());
                     }
-                } else {
-                    ui.hyperlink_to(format!("📎 {}", attachment.filename), &attachment.url);
                 }
             }
             if !message.reactions.is_empty() {
@@ -328,5 +318,177 @@ fn show_span(ui: &mut Ui, span: &Span, size: Option<f32>) {
         None => {
             ui.label(text);
         }
+    }
+}
+
+fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut v = bytes as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < UNITS.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{v:.1} {}", UNITS[i])
+    }
+}
+
+/// Image from Discord's CDN; tap opens `link` (full size) in the browser.
+fn show_image(app: &mut DiscordApp, ui: &mut Ui, url: &str, link: &str, max_w: f32, max_h: f32) {
+    let max_w = max_w.min(ui.available_width());
+    match app.image(url) {
+        Some(bytes) => {
+            let resp = ui.add(
+                egui::Image::from_bytes(image_uri(url), bytes)
+                    .max_size(Vec2::new(max_w, max_h))
+                    .rounding(egui::Rounding::same(10.0))
+                    .sense(egui::Sense::click()),
+            );
+            if resp.clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(link));
+            }
+        }
+        None if app.image_failed(url) => {
+            ui.hyperlink_to("Otwórz obraz", link);
+        }
+        None => {
+            ui.label(RichText::new("ładowanie obrazka…").small().weak());
+        }
+    }
+}
+
+fn show_attachments(app: &mut DiscordApp, ui: &mut Ui, message: &Message) {
+    for attachment in &message.attachments {
+        if attachment.is_image() {
+            show_image(
+                app,
+                ui,
+                &attachment.preview_url(),
+                &attachment.url,
+                420.0,
+                320.0,
+            );
+            continue;
+        }
+        let kind = match attachment.content_type.as_deref() {
+            Some(t) if t.starts_with("video/") => "WIDEO",
+            Some(t) if t.starts_with("audio/") => "AUDIO",
+            _ => "PLIK",
+        };
+        egui::Frame::none()
+            .fill(theme::CARD)
+            .stroke(Stroke::new(1.0_f32, theme::STROKE))
+            .rounding(10.0)
+            .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(kind)
+                            .small()
+                            .strong()
+                            .color(theme::ACCENT_SOFT),
+                    );
+                    ui.hyperlink_to(&attachment.filename, &attachment.url);
+                    if attachment.size > 0 {
+                        ui.label(
+                            RichText::new(human_size(attachment.size))
+                                .small()
+                                .color(theme::TEXT_WEAK),
+                        );
+                    }
+                });
+            });
+    }
+}
+
+fn show_embed(app: &mut DiscordApp, ui: &mut Ui, embed: &discord_core::Embed) {
+    let color = embed
+        .color
+        .map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8))
+        .unwrap_or(theme::ACCENT);
+    let has_text = embed.title.is_some()
+        || embed.description.is_some()
+        || embed.author.is_some()
+        || !embed.fields.is_empty();
+    let image_url = embed
+        .image
+        .as_ref()
+        .and_then(|m| m.best_url())
+        .map(str::to_string);
+    let thumb_url = embed
+        .thumbnail
+        .as_ref()
+        .and_then(|m| m.best_url())
+        .map(str::to_string);
+    if !has_text && image_url.is_none() && thumb_url.is_none() {
+        return; // e.g. a bare video embed with nothing to show
+    }
+    let link = embed
+        .url
+        .clone()
+        .or_else(|| embed.video.as_ref().and_then(|v| v.url.clone()))
+        .unwrap_or_default();
+
+    let framed = egui::Frame::none()
+        .fill(theme::CARD)
+        .rounding(10.0)
+        .inner_margin(egui::Margin {
+            left: 14.0,
+            right: 10.0,
+            top: 8.0,
+            bottom: 8.0,
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
+            if let Some(author) = &embed.author {
+                ui.label(RichText::new(&author.name).small().color(theme::TEXT_WEAK));
+            }
+            if let Some(title) = &embed.title {
+                let text = RichText::new(title).strong();
+                if link.is_empty() {
+                    ui.label(text);
+                } else {
+                    ui.hyperlink_to(text, &link);
+                }
+            }
+            if let Some(desc) = &embed.description {
+                for block in markdown::parse(desc, &[]) {
+                    show_block(ui, &block);
+                }
+            }
+            for field in &embed.fields {
+                ui.label(RichText::new(&field.name).small().strong());
+                for block in markdown::parse(&field.value, &[]) {
+                    show_block(ui, &block);
+                }
+            }
+            match (&image_url, &thumb_url) {
+                (Some(url), _) => show_image(app, ui, url, &link_or(&link, url), 380.0, 280.0),
+                (None, Some(url)) => show_image(app, ui, url, &link_or(&link, url), 120.0, 120.0),
+                _ => {}
+            }
+            if let Some(footer) = &embed.footer {
+                ui.label(RichText::new(&footer.text).small().color(theme::TEXT_WEAK));
+            }
+        });
+    let r = framed.response.rect;
+    ui.painter().line_segment(
+        [
+            r.left_top() + Vec2::new(3.0, 2.0),
+            r.left_bottom() + Vec2::new(3.0, -2.0),
+        ],
+        Stroke::new(4.0_f32, color),
+    );
+}
+
+fn link_or(link: &str, fallback: &str) -> String {
+    if link.is_empty() {
+        fallback.to_string()
+    } else {
+        link.to_string()
     }
 }

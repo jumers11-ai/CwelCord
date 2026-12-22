@@ -101,3 +101,26 @@ fn message_with_reply_and_reactions_parses() {
     assert_eq!(m.reactions[0].count, 3);
     assert!(m.reactions[0].me);
 }
+
+#[test]
+fn embeds_stickers_and_attachment_size_parse() {
+    let json = r#"{"id":"1","channel_id":"2","author":{"id":"3","username":"a"},
+      "content":"https://x.test","timestamp":"t",
+      "attachments":[{"id":"9","filename":"a.zip","url":"https://cdn.discordapp.com/a.zip","size":2048}],
+      "embeds":[{"type":"rich","title":"T","description":"D","color":16711680,
+        "image":{"url":"https://x.test/i.png","proxy_url":"https://images-ext-1.discordapp.net/i.png"},
+        "fields":[{"name":"n","value":"v"}]}],
+      "sticker_items":[{"id":"7","name":"s","format_type":1}]}"#;
+    let m: crate::models::Message = serde_json::from_str(json).unwrap();
+    assert_eq!(m.attachments[0].size, 2048);
+    let e = &m.embeds[0];
+    assert_eq!(e.color, Some(16711680));
+    assert_eq!(
+        e.image.as_ref().unwrap().best_url(),
+        Some("https://images-ext-1.discordapp.net/i.png")
+    );
+    assert!(m.sticker_items[0]
+        .image_url()
+        .unwrap()
+        .contains("/stickers/7.png"));
+}
