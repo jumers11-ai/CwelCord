@@ -514,6 +514,7 @@ dependencies = [
  "egui",
  "log",
  "tokio",
+ "winit",
 ]
 
 [[package]]
