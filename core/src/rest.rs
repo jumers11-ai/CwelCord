@@ -217,3 +217,67 @@ impl RestClient {
         Ok(resp.json().await?)
     }
 }
+
+/// Only Discord's own CDN hosts may be fetched for images, so a crafted
+/// message can't make the client request arbitrary URLs.
+fn is_discord_cdn(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if host.contains('@') || host.contains(':') {
+        return false;
+    }
+    ["discordapp.com", "discordapp.net", "discord.com"]
+        .iter()
+        .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+}
+
+const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+
+/// Downloads an image from Discord's CDN. No auth header is sent.
+pub async fn fetch_image(url: &str) -> Result<Vec<u8>, Error> {
+    use std::sync::OnceLock;
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    if !is_discord_cdn(url) {
+        return Err(Error::Unexpected("image host not allowed".into()));
+    }
+    let resp = CLIENT
+        .get_or_init(reqwest::Client::new)
+        .get(url)
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        return Err(Error::Unexpected(format!("image HTTP {}", resp.status())));
+    }
+    if resp
+        .content_length()
+        .is_some_and(|l| l as usize > MAX_IMAGE_BYTES)
+    {
+        return Err(Error::Unexpected("image too large".into()));
+    }
+    let bytes = resp.bytes().await?;
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err(Error::Unexpected("image too large".into()));
+    }
+    Ok(bytes.to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_discord_cdn;
+
+    #[test]
+    fn cdn_allowlist() {
+        assert!(is_discord_cdn(
+            "https://cdn.discordapp.com/avatars/1/a.png?size=64"
+        ));
+        assert!(is_discord_cdn(
+            "https://media.discordapp.net/attachments/1/2/x.png"
+        ));
+        assert!(!is_discord_cdn("http://cdn.discordapp.com/a.png"));
+        assert!(!is_discord_cdn("https://evil.com/cdn.discordapp.com/a.png"));
+        assert!(!is_discord_cdn("https://cdn.discordapp.com.evil.com/a.png"));
+        assert!(!is_discord_cdn("https://cdn.discordapp.com@evil.com/a.png"));
+    }
+}

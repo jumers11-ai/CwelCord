@@ -10,7 +10,25 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Semaphore};
+use tokio::task::JoinHandle;
+
+/// Download state of one CDN image (avatar, guild icon, attachment preview).
+pub enum ImgState {
+    Loading,
+    Ready(Arc<[u8]>),
+    Failed,
+}
+
+/// Stable `bytes://` URI for egui's image loaders. The `.png` suffix only
+/// satisfies the loader's extension check; the real format is detected from
+/// the bytes themselves.
+pub fn image_uri(url: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    url.hash(&mut h);
+    format!("bytes://img/{:016x}.png", h.finish())
+}
 
 /// What the UI is currently showing.
 pub enum Screen {
@@ -31,6 +49,10 @@ pub enum AppEvent {
     MeLoaded(User),
     /// The saved token was rejected by Discord (expired / revoked).
     SessionInvalid,
+    ImageLoaded {
+        url: String,
+        bytes: Option<Vec<u8>>,
+    },
     GuildsLoaded(Vec<Guild>),
     ChannelsLoaded {
         guild_id: String,
@@ -68,14 +90,18 @@ pub struct DiscordApp {
     pub(crate) event_tx: mpsc::UnboundedSender<AppEvent>,
     pub(crate) event_rx: mpsc::UnboundedReceiver<AppEvent>,
     pub(crate) gateway_started: bool,
+    pub(crate) gateway_task: Option<JoinHandle<()>>,
+    pub images: HashMap<String, ImgState>,
+    image_slots: Arc<Semaphore>,
     /// Private app storage dir where the login token is kept between runs.
     pub(crate) data_dir: Option<PathBuf>,
 }
 
 impl DiscordApp {
-    pub fn new(_cc: &eframe::CreationContext<'_>, data_dir: Option<PathBuf>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, data_dir: Option<PathBuf>) -> Self {
         let rt = Arc::new(Runtime::new().expect("failed to start async runtime"));
         let (event_tx, event_rx) = mpsc::unbounded_channel();
+        egui_extras::install_image_loaders(&cc.egui_ctx);
         let mut app = Self {
             screen: Screen::Login,
             login_input: String::new(),
@@ -94,10 +120,59 @@ impl DiscordApp {
             event_tx,
             event_rx,
             gateway_started: false,
+            gateway_task: None,
+            images: HashMap::new(),
+            image_slots: Arc::new(Semaphore::new(6)),
             data_dir,
         };
         app.restore_session();
         app
+    }
+
+    /// Returns the image bytes if already downloaded; otherwise starts the
+    /// download (once) and returns `None` until it finishes.
+    pub fn image(&mut self, url: &str) -> Option<Arc<[u8]>> {
+        match self.images.get(url) {
+            Some(ImgState::Ready(b)) => return Some(b.clone()),
+            Some(_) => return None,
+            None => {}
+        }
+        self.images.insert(url.to_string(), ImgState::Loading);
+        let tx = self.event_tx.clone();
+        let slots = self.image_slots.clone();
+        let url = url.to_string();
+        self.rt.spawn(async move {
+            let _permit = slots.acquire().await;
+            let bytes = discord_core::rest::fetch_image(&url).await.ok();
+            let _ = tx.send(AppEvent::ImageLoaded { url, bytes });
+        });
+        None
+    }
+
+    pub fn image_failed(&self, url: &str) -> bool {
+        matches!(self.images.get(url), Some(ImgState::Failed))
+    }
+
+    /// Forget the saved token, stop the Gateway and return to the login screen.
+    pub fn logout(&mut self) {
+        self.forget_token();
+        if let Some(task) = self.gateway_task.take() {
+            task.abort();
+        }
+        self.gateway_started = false;
+        self.rest = Arc::new(Mutex::new(RestClient::new()));
+        self.me = None;
+        self.guilds.clear();
+        self.channels_by_guild.clear();
+        self.selected_guild = None;
+        self.selected_channel = None;
+        self.messages_by_channel.clear();
+        self.images.clear();
+        self.compose_input.clear();
+        self.password_input.clear();
+        self.mfa_input.clear();
+        self.login_error = None;
+        self.screen = Screen::Login;
     }
 
     fn token_path(&self) -> Option<PathBuf> {
@@ -159,6 +234,13 @@ impl DiscordApp {
             }
             AppEvent::LoginFailed(msg) => {
                 self.login_error = Some(msg);
+            }
+            AppEvent::ImageLoaded { url, bytes } => {
+                let state = match bytes {
+                    Some(b) => ImgState::Ready(Arc::from(b)),
+                    None => ImgState::Failed,
+                };
+                self.images.insert(url, state);
             }
             AppEvent::SessionInvalid => {
                 self.forget_token();
@@ -331,7 +413,7 @@ impl DiscordApp {
         }
         self.gateway_started = true;
         let tx = self.event_tx.clone();
-        self.rt.spawn(async move {
+        self.gateway_task = Some(self.rt.spawn(async move {
             let mut backoff = Duration::from_secs(2);
             loop {
                 let (gw_tx, mut gw_rx) = mpsc::unbounded_channel();
@@ -354,7 +436,7 @@ impl DiscordApp {
                 tokio::time::sleep(backoff).await;
                 backoff = (backoff * 2).min(Duration::from_secs(60));
             }
-        });
+        }));
     }
 }
 

@@ -18,6 +18,16 @@ impl User {
     pub fn display_name(&self) -> &str {
         self.global_name.as_deref().unwrap_or(&self.username)
     }
+
+    /// CDN URL of the avatar as a PNG (Discord converts animated ones to a
+    /// still frame), or `None` if the account uses a default avatar.
+    pub fn avatar_url(&self, size: u32) -> Option<String> {
+        let hash = self.avatar.as_deref()?;
+        Some(format!(
+            "https://cdn.discordapp.com/avatars/{}/{hash}.png?size={size}",
+            self.id
+        ))
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -26,6 +36,16 @@ pub struct Guild {
     pub name: String,
     #[serde(default)]
     pub icon: Option<String>,
+}
+
+impl Guild {
+    pub fn icon_url(&self, size: u32) -> Option<String> {
+        let hash = self.icon.as_deref()?;
+        Some(format!(
+            "https://cdn.discordapp.com/icons/{}/{hash}.png?size={size}",
+            self.id
+        ))
+    }
 }
 
 /// Discord channel "type" values we care about (there are more; anything else we
@@ -62,4 +82,43 @@ pub struct Message {
     #[serde(default)]
     pub content: String,
     pub timestamp: String,
+    #[serde(default)]
+    pub mentions: Vec<User>,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Attachment {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub filename: String,
+    pub url: String,
+    #[serde(default)]
+    pub proxy_url: Option<String>,
+    #[serde(default)]
+    pub content_type: Option<String>,
+}
+
+impl Attachment {
+    pub fn is_image(&self) -> bool {
+        match self.content_type.as_deref() {
+            Some(t) => t.starts_with("image/") && !t.contains("svg"),
+            None => false,
+        }
+    }
+
+    /// URL to fetch for an inline preview: the media proxy resized and
+    /// re-encoded as PNG (so GIF/WebP/etc. need no extra decoders), falling
+    /// back to the original URL.
+    pub fn preview_url(&self) -> String {
+        match &self.proxy_url {
+            Some(p) => {
+                let sep = if p.contains('?') { '&' } else { '?' };
+                format!("{p}{sep}format=png&width=480&height=480")
+            }
+            None => self.url.clone(),
+        }
+    }
 }

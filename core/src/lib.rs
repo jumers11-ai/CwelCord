@@ -16,6 +16,7 @@
 
 pub mod error;
 pub mod gateway;
+pub mod markdown;
 pub mod models;
 pub mod rest;
 
@@ -24,5 +25,5 @@ mod models_test;
 
 pub use error::Error;
 pub use gateway::GatewayEvent;
-pub use models::{Channel, Guild, Message, User};
+pub use models::{Attachment, Channel, Guild, Message, User};
 pub use rest::RestClient;
