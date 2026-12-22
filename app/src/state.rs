@@ -30,6 +30,15 @@ pub fn image_uri(url: &str) -> String {
     format!("bytes://img/{:016x}.png", h.finish())
 }
 
+/// Which of the two phone screens is open once logged in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MainView {
+    /// Servers + channel list.
+    Servers,
+    /// A single channel's messages.
+    Chat,
+}
+
 /// What the UI is currently showing.
 pub enum Screen {
     Login,
@@ -68,6 +77,7 @@ pub enum AppEvent {
 
 pub struct DiscordApp {
     pub screen: Screen,
+    pub view: MainView,
 
     // Login form state.
     pub login_input: String,
@@ -102,8 +112,10 @@ impl DiscordApp {
         let rt = Arc::new(Runtime::new().expect("failed to start async runtime"));
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        crate::ui::theme::apply(&cc.egui_ctx);
         let mut app = Self {
             screen: Screen::Login,
+            view: MainView::Servers,
             login_input: String::new(),
             password_input: String::new(),
             mfa_input: String::new(),
@@ -173,6 +185,7 @@ impl DiscordApp {
         self.mfa_input.clear();
         self.login_error = None;
         self.screen = Screen::Login;
+        self.view = MainView::Servers;
     }
 
     fn token_path(&self) -> Option<PathBuf> {
@@ -369,6 +382,7 @@ impl DiscordApp {
 
     pub fn select_channel(&mut self, channel_id: String) {
         self.selected_channel = Some(channel_id.clone());
+        self.view = MainView::Chat;
         if self.messages_by_channel.contains_key(&channel_id) {
             return;
         }

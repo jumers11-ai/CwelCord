@@ -8,7 +8,7 @@
 pub mod state;
 pub mod ui;
 
-use state::{DiscordApp, Screen};
+use state::{DiscordApp, MainView, Screen};
 
 impl eframe::App for DiscordApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -18,10 +18,10 @@ impl eframe::App for DiscordApp {
             Screen::Login | Screen::MfaCode { .. } => {
                 ui::login::show(self, ctx);
             }
-            Screen::Main => {
-                ui::sidebar::show(self, ctx);
-                ui::chat::show(self, ctx);
-            }
+            Screen::Main => match self.view {
+                MainView::Servers => ui::sidebar::show(self, ctx),
+                MainView::Chat => ui::chat::show(self, ctx),
+            },
         }
 
         // Gateway events and background task results can arrive at any time,
